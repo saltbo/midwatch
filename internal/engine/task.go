@@ -420,7 +420,7 @@ func (e *Engine) stepPull(ctx context.Context, c projectContext, r store.Repo, t
 	case decided && ask.Answer != "":
 		return e.continueWork(ctx, t, "The project's owner looked at your change and wants something else:\n\n"+ask.Answer)
 	case decided:
-		if err := e.Forge.Do(ctx, "close_pull", map[string]any{"repo": r.Slug, "number": t.PR}, nil); err != nil {
+		if err := e.Forge.Do(ctx, "close_pull", map[string]any{"repo": r.Slug, "number": t.PR, "branch": t.Branch}, nil); err != nil {
 			return err
 		}
 		return e.cancel(ctx, t, say(c.fleet, "You rejected it", "你拒绝了它"))

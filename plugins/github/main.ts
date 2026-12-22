@@ -163,6 +163,8 @@ const actions: Record<string, (a: Json) => Promise<Json>> = {
   },
   async close_pull(a) {
     await gh(`/repos/${a.repo}/pulls/${a.number}`, "PATCH", { state: "closed" });
+    // GitHub can restore it from the pull request.
+    await gh(`/repos/${a.repo}/git/refs/heads/${a.branch}`, "DELETE", undefined, true).catch(() => null);
     return {};
   },
   async latest_release(a) {

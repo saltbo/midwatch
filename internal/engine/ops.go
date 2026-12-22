@@ -275,7 +275,7 @@ func (e *Engine) Cancel(ctx context.Context, fleetID, id int64, why string) erro
 			if err != nil {
 				return err
 			}
-			if err := e.Forge.Do(ctx, "close_pull", map[string]any{"repo": r.Slug, "number": t.PR}, nil); err != nil {
+			if err := e.Forge.Do(ctx, "close_pull", map[string]any{"repo": r.Slug, "number": t.PR, "branch": t.Branch}, nil); err != nil {
 				return err
 			}
 		}
