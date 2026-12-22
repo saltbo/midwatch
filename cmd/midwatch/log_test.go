@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -11,6 +12,16 @@ import (
 func openLogTestFile(t *testing.T, path string) *os.File {
 	t.Helper()
 	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_APPEND, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { f.Close() })
+	return f
+}
+
+func openLogTestFileWithoutAppend(t *testing.T, path string) *os.File {
+	t.Helper()
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -33,7 +44,7 @@ func TestBoundedLogTrimKeepsNewestWholeLines(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(got) != "four\nfive\n" {
+	if string(got) != "five\n" {
 		t.Fatalf("trimmed log = %q", got)
 	}
 	if len(got) > 12 {
@@ -71,6 +82,32 @@ func TestBoundedLogAppendAfterTrimHasNoHole(t *testing.T) {
 	logFile := openLogTestFile(t, path)
 	log := newBoundedLog(logFile, path, 11)
 	if err := log.Trim(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := logFile.WriteString("after\n"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.ContainsRune(string(got), '\x00') {
+		t.Fatalf("trimmed log contains zero bytes: %q", got)
+	}
+	if string(got) != "four\nafter\n" {
+		t.Fatalf("log after append = %q", got)
+	}
+}
+
+func TestBoundedLogSetsAppendOnExistingDescriptor(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "midwatch.log")
+	if err := os.WriteFile(path, []byte("one\ntwo\nthree\nfour\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	logFile := openLogTestFileWithoutAppend(t, path)
+	bounded := newBoundedLog(logFile, path, 11)
+	if err := bounded.Trim(); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := logFile.WriteString("after\n"); err != nil {
@@ -145,5 +182,36 @@ func TestBoundedLogTrimOnlyWhenStderrIsLog(t *testing.T) {
 	missing := filepath.Join(dir, "missing.log")
 	if err := newBoundedLog(stderr, missing, 10).Trim(); err != nil {
 		t.Fatalf("missing log returned an error: %v", err)
+	}
+}
+
+func TestBoundedLogRunStopsBeforeDirectStderrWrite(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "midwatch.log")
+	if err := os.WriteFile(path, []byte("one\ntwo\nthree\nfour\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	logFile := openLogTestFile(t, path)
+	bounded := newBoundedLog(logFile, path, 11)
+	if err := bounded.Trim(); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	done := make(chan struct{})
+	go func() {
+		bounded.Run(ctx)
+		close(done)
+	}()
+	<-done
+	if _, err := logFile.WriteString("main error\n"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "four\nmain error\n" {
+		t.Fatalf("log after stopped trimmer = %q", got)
 	}
 }

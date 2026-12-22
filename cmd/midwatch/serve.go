@@ -30,8 +30,15 @@ func serve(ctx context.Context, dir home.Dir) error {
 	bounded := newBoundedLog(os.Stderr, dir.Log(), maxLogSize)
 	_ = bounded.Trim()
 	logCtx, stopLog := context.WithCancel(ctx)
-	defer stopLog()
-	go bounded.Run(logCtx)
+	doneLog := make(chan struct{})
+	go func() {
+		defer close(doneLog)
+		bounded.Run(logCtx)
+	}()
+	defer func() {
+		stopLog()
+		<-doneLog
+	}()
 	usePath(ctx)
 	db, err := store.Open(dir.DB())
 	if err != nil {

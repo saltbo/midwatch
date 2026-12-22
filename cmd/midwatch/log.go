@@ -63,30 +63,68 @@ func (l *boundedLog) Trim() error {
 		return nil
 	}
 
+	keep := l.limit / 2
+	if keep < 0 {
+		keep = 0
+	}
+	start := logInfo.Size() - keep
 	f, err := os.Open(l.path)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
-	if _, err := f.Seek(logInfo.Size()-l.limit, io.SeekStart); err != nil {
+	if _, err := f.Seek(start, io.SeekStart); err != nil {
 		return err
 	}
-	tail, err := io.ReadAll(io.LimitReader(f, l.limit))
+	tail, err := io.ReadAll(io.LimitReader(f, keep))
 	if err != nil {
 		return err
 	}
-	if cut := bytes.IndexByte(tail, '\n'); cut >= 0 {
-		tail = tail[cut+1:]
-	} else {
-		// A single line larger than the limit cannot be kept whole while
-		// honoring the bound. Drop it so future lines can still be logged.
-		tail = nil
+	if start > 0 {
+		var previous [1]byte
+		if _, err := f.ReadAt(previous[:], start-1); err != nil {
+			return err
+		}
+		if previous[0] != '\n' {
+			if cut := bytes.IndexByte(tail, '\n'); cut >= 0 {
+				tail = tail[cut+1:]
+			} else {
+				// A single line larger than the retained size cannot be kept
+				// whole while honoring the bound.
+				tail = nil
+			}
+		}
 	}
-	if err := l.stderr.Truncate(0); err != nil {
+
+	// Write the retained tail before shortening the file. If the process is
+	// killed between these operations, the old suffix is still present.
+	file, err := os.OpenFile(l.path, os.O_WRONLY, 0)
+	if err != nil {
 		return err
 	}
-	_, err = l.stderr.Write(tail)
-	return err
+	if err := writeAt(file, tail); err != nil {
+		file.Close()
+		return err
+	}
+	if err := file.Truncate(int64(len(tail))); err != nil {
+		file.Close()
+		return err
+	}
+	return file.Close()
+}
+
+func writeAt(file *os.File, p []byte) error {
+	for offset := 0; offset < len(p); {
+		n, err := file.WriteAt(p[offset:], int64(offset))
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return io.ErrShortWrite
+		}
+		offset += n
+	}
+	return nil
 }
 
 func (l *boundedLog) Run(ctx context.Context) {
