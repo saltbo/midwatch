@@ -60,7 +60,6 @@ func (m *shell) ready() {
 	}
 	a := desktop.New(core{m.dir}, lang)
 	m.app = a
-	a.Post = func(f func()) { mygo.RunOnMain(f) }
 	a.Repair = m.startCore
 	a.SaveLanguage = func(l string) {
 		if err := errors.Join(m.dir.Make(), os.WriteFile(saved, []byte(l), 0o600)); err != nil {
@@ -78,19 +77,20 @@ func (m *shell) ready() {
 		TitleBarStyle: mygo.TitleBarHiddenInset, Hidden: mygo.App.WasOpenedAtLogin(),
 		Content: ui.View(a.View),
 	})
+	a.Post = m.win.Update
 	m.win.OnClose(func(e *mygo.CloseEvent) {
 		if !e.Quitting { // it stays in the menu bar, to tell what happens
 			e.PreventDefault()
 			m.win.Hide()
 		}
 	})
-	m.win.OnFocus(func() { a.Open(a.Page.Peek()) })
+	m.win.OnFocus(func() { m.win.Update(func() { a.Open(a.Page.Peek()) }) })
 	a.Focused = func() bool { return m.win.IsVisible() && m.win.IsFocused() }
 	a.Notify = func(title, body, page string) {
 		n := mygo.NewNotification(mygo.NotificationOptions{Title: title, Body: body, Group: page})
 		n.OnClick(func() {
 			n.Close()
-			a.Open(page)
+			m.win.Update(func() { a.Open(page) })
 			m.show()
 		})
 		go func() {

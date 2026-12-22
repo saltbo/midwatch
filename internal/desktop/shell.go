@@ -122,13 +122,8 @@ func (a *App) sidebar() {
 	waiting := look(a, func(st *api.State) int { return len(pending(st)) })
 	open := look(a, func(st *api.State) int { return len(openTasks(st)) })
 	page := ui.NewSignal(a.Page.Peek())
-	ui.Effect(func() { page.Set(a.Page.Get()) })
-	ui.Effect(func() {
-		if p := page.Get(); p != a.Page.Peek() {
-			a.Page.Set(p)
-			ui.Untrack(func() bool { a.read(); return true })
-		}
-	})
+	ui.Watch(a.Page.Get, func(p, _ string) { page.Set(p) })
+	ui.Watch(page.Get, func(p, _ string) { a.Open(p) })
 	ui.Column().Style(s.Width(232), s.Height(s.Fill), s.Background(s.Palette.Surface)).Children(func() {
 		ui.Box().Style(s.Height(44), s.Width(s.Fill)).DragWindow()
 		ui.Sidebar(page, func() {

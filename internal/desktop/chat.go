@@ -114,7 +114,7 @@ func (a *App) message(m store.Message) {
 			ui.Column().Style(s.Gap(3), s.Align(s.End), s.MaxWidth(560)).Children(func() {
 				ui.Text(m.Text).Selectable().Style(s.Padding(8, 12), s.Radius(14), s.Background(s.Palette.Accent), s.TextColor(s.Palette.AccentText))
 				if !m.Sent {
-					ui.Text(a.t("Waits until the captain is free", "等舰长忙完就送到")).Style(muted)
+					ui.Text(a.t("On its way to the captain", "正在送给舰长")).Style(muted)
 				}
 			})
 		})
