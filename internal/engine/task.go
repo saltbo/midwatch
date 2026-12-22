@@ -168,10 +168,12 @@ func (e *Engine) stepWork(ctx context.Context, c projectContext, r store.Repo, t
 		switch {
 		case a.Status == "ready" && a.Title != "" && a.Body != "" && a.Summary != "":
 			return nil
+		case a.Status == "nothing" && a.Summary != "":
+			return nil
 		case a.Status == "blocked" && a.Question != "":
 			return nil
 		}
-		return errors.New(`"status" must be "ready" with "pr_title", "pr_body" and "summary", or "blocked" with a "question"`)
+		return errors.New(`"status" must be "ready" with "pr_title", "pr_body" and "summary", "nothing" with a "summary", or "blocked" with a "question"`)
 	})
 	if errors.Is(err, errGaveUp) {
 		return e.block(&t, err.Error())
@@ -200,6 +202,9 @@ func (e *Engine) stepWork(ctx context.Context, c projectContext, r store.Repo, t
 	}
 	if a.Status == "blocked" {
 		return e.block(&t, a.Question)
+	}
+	if a.Status == "nothing" {
+		return e.block(&t, say(c.fleet, "The agent found nothing to change: ", "智能体认为没有什么要改的：")+a.Summary)
 	}
 	head, problem, err := e.delivered(ctx, t.Workdir, r.Trunk)
 	if err != nil {

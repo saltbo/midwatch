@@ -123,7 +123,7 @@ End your reply with exactly one JSON object in a json code block:
 {"status": "ready", "pr_title": "", "pr_body": "what was wrong, what changed, how it was tested", "summary": "", "question": "", "notes": ""}
 `+"```"+`
 
-"status" is "ready" when everything is committed and tested, or "blocked". The title and body of the pull request, like your commits, are in the language the repository is written in. "summary", "question" and "notes" are for the owner, in %s: the summary says in two to four plain sentences what users will notice and what could go wrong, for someone who decides on the merge without reading code.
+"status" is "ready" when everything is committed and tested, "blocked", or "nothing" when the project already does what the task asks, with what you checked in "summary"; never commit an empty change for the sake of one. The title and body of the pull request, like your commits, are in the language the repository is written in. "summary", "question" and "notes" are for the owner, in %s: the summary says in two to four plain sentences what users will notice and what could go wrong, for someone who decides on the merge without reading code.
 `, r.Trunk, r.Slug, c.about(), t.Title, t.Brief, c.language())
 }
 

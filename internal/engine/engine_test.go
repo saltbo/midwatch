@@ -630,3 +630,14 @@ func TestNoChecksNoAutoMerge(t *testing.T) {
 		t.Errorf("merged %d times; the owner reads %q", w.forge.did("merge"), w.approval().Detail)
 	}
 }
+
+func TestNothingToChange(t *testing.T) {
+	w := newWorld(t)
+	w.agents.scripts[store.Work] = func(*conv, string) string {
+		return `{"status":"nothing","summary":"It already works."}`
+	}
+	w.until("blocked", w.status(store.TaskBlocked))
+	if w.forge.did("create_pull") != 0 || !w.told("It already works.") {
+		t.Fatalf("forge = %v", w.forge.log)
+	}
+}
