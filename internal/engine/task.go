@@ -265,7 +265,7 @@ func (e *Engine) continueWork(ctx context.Context, t store.Task, why string) err
 	if err != nil {
 		return err
 	}
-	if err := e.send(ctx, &s, why+"\n\nCommit what you change, and end your reply with the JSON object as before."); err != nil {
+	if err := e.send(ctx, &s, why+"\n\nCommit what you change, and end your reply with the JSON object as before. It describes the whole change against the trunk, for someone who has seen none of the earlier rounds."); err != nil {
 		return err
 	}
 	t.Rounds++
