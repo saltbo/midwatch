@@ -470,6 +470,31 @@ func TestQuota(t *testing.T) {
 			t.Error("the captain was not told")
 		}
 	})
+	t.Run("a reset card is used once, and only when the owner says so", func(t *testing.T) {
+		w := newWorld(t)
+		var used []string
+		use(w, "codex", 90)
+		w.UseCard = func(_ context.Context, p, key string) error { used = append(used, p+key); return nil }
+		if err := w.Card(t.Context(), w.fleet.ID, "R", "codex", "x"); err == nil {
+			t.Fatal("asked without a card")
+		}
+		a := w.quota["codex"]
+		a.Cards = 1
+		w.quota["codex"] = a
+		use(w, "codex", 95)
+		if !w.told("reset card") {
+			t.Error("the captain was not told")
+		}
+		if err := w.Card(t.Context(), w.fleet.ID, "R", "codex", "The week is used up."); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.Card(t.Context(), w.fleet.ID, "R", "codex", "Again."); err == nil || len(used) != 0 {
+			t.Fatalf("asked twice, or used unasked: %v", used)
+		}
+		if err := w.Decide(t.Context(), w.approval().ID, true, ""); err != nil || len(used) != 1 || len(used[0]) < 20 {
+			t.Fatalf("used %v, %v", used, err)
+		}
+	})
 }
 
 func TestStumbles(t *testing.T) {

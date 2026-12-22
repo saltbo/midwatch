@@ -79,6 +79,7 @@ func serve(ctx context.Context, dir home.Dir) error {
 			}
 			return quota.Read(ctx, p, p)
 		},
+		UseCard: func(ctx context.Context, p, key string) error { return quota.UseCard(ctx, p, p, key) },
 	}
 	srv := &api.Server{Engine: e, Home: dir, Version: version, Checks: func(ctx context.Context) []api.Check {
 		return checks(ctx, e, gh)

@@ -37,6 +37,8 @@ type Engine struct {
 	Git      Git
 	// ReadQuota reads a provider's account.
 	ReadQuota func(ctx context.Context, provider string) (store.Account, error)
+	// UseCard spends a reset the user was granted, once for a key.
+	UseCard func(ctx context.Context, provider, key string) error
 	// Self is the midwatch program, which captains call.
 	Self string
 	Log  *slog.Logger

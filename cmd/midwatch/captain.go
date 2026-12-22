@@ -32,6 +32,7 @@ const captainUsage = `The captain's tool. It reaches this fleet alone.
   ./mw tactics '<json>' <reason>            change it; name only the fields that change
   ./mw release <project>                    what each repository last released
   ./mw release <project> --tag v1.2.3 [--repo owner/name] < notes
+  ./mw card <project> <provider> <reason>   ask the owner to use a reset card; name the project that needs it most
 
 A brief is read by an agent that knows nothing of your conversation: say what
 is wanted and why, what must be true when it is done, and what must stay.
@@ -117,6 +118,11 @@ func captain(ctx context.Context, dir home.Dir, args []string, in io.Reader, out
 			return err
 		}
 		return ask("release", map[string]any{"project": args[1], "repo": *repo, "tag": *tag, "notes": notes})
+	case "card":
+		if err := need(4, "card <project> <provider> <reason>"); err != nil {
+			return err
+		}
+		return ask("card", map[string]any{"project": args[1], "provider": args[2], "reason": strings.Join(args[3:], " ")})
 	case "task":
 		return captainTask(args[1:], ask, stdin)
 	}

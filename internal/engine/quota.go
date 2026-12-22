@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"math"
@@ -90,6 +91,9 @@ func shifts(old, now store.Account, at time.Time) []string {
 	if old.Plan != "" && now.Plan != old.Plan {
 		out = append(out, fmt.Sprintf("%s's plan changed from %s to %s.", name, old.Plan, now.Plan))
 	}
+	if now.Cards > old.Cards {
+		out = append(out, fmt.Sprintf("Your owner has %s. Each makes %s's limits start again at once. With their approval one can be used, which pays off when a limit is nearly used up and its reset is far away.", cards(now), name))
+	}
 	for _, w := range now.Windows {
 		was, ok := old.Window(w.Name)
 		if !ok || w.Name == "5h" {
@@ -110,6 +114,60 @@ func shifts(old, now store.Account, at time.Time) []string {
 		}
 	}
 	return out
+}
+
+func cards(a store.Account) string {
+	out := fmt.Sprintf("%d %s reset card(s)", a.Cards, title(a.Provider))
+	if a.CardExpires != "" {
+		out += ", the first of which expires at " + a.CardExpires
+	}
+	return out
+}
+
+// Card asks the user to spend a reset card. That is never done unasked: a
+// card is theirs, and cannot be had back.
+func (e *Engine) Card(ctx context.Context, fleetID int64, project, provider, reason string) error {
+	p, err := e.Project(fleetID, project)
+	if err != nil {
+		return err
+	}
+	if reason == "" {
+		return errors.New("say what the owner gains by using it now")
+	}
+	a, err := store.One[store.Account](e.Store, "WHERE provider = ?", provider)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return err
+	}
+	if a.Cards == 0 {
+		return fmt.Errorf("there is no reset card for %q", provider)
+	}
+	return e.hold(ctx, "card/"+provider, func() error {
+		_, err := store.One[store.Approval](e.Store, "WHERE kind = ? AND status = ? AND title LIKE ?", store.ApproveCard, store.Pending, title(provider)+"%")
+		if err == nil {
+			return errors.New("the owner is asked already")
+		}
+		if !errors.Is(err, store.ErrNotFound) {
+			return err
+		}
+		f, err := store.Get[store.Fleet](e.Store, fleetID)
+		if err != nil {
+			return err
+		}
+		return store.Insert(e.Store, &store.Approval{
+			ProjectID: p.ID, Kind: store.ApproveCard, Title: title(provider) + say(f, ": use a reset card", "：用掉一张重置卡"), Detail: reason,
+			Payload: map[string]any{"provider": provider, "key": rand.Text()}, Status: store.Pending, Created: store.Now(),
+		})
+	})
+}
+
+// useCard spends the card, and has the account read again at once.
+func (e *Engine) useCard(ctx context.Context, payload map[string]any) error {
+	provider, _ := payload["provider"].(string)
+	key, _ := payload["key"].(string)
+	if err := e.UseCard(ctx, provider, key); err != nil {
+		return err
+	}
+	return e.Store.SetSetting("quota.read", "")
 }
 
 func title(s string) string {

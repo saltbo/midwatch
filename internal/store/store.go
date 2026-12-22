@@ -22,7 +22,11 @@ import (
 var schema string
 
 // migrations bring a database from version i to i+1. Released entries never change.
-var migrations = []string{schema}
+var migrations = []string{
+	schema,
+	`ALTER TABLE accounts ADD COLUMN cards INTEGER NOT NULL DEFAULT 0;
+	ALTER TABLE accounts ADD COLUMN card_expires TEXT NOT NULL DEFAULT ''`,
+}
 
 // ErrNotFound is returned when no row matches.
 var ErrNotFound = errors.New("not found")

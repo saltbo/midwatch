@@ -209,6 +209,7 @@ const (
 	ApproveRelease = "release"
 	ApproveReply   = "reply"
 	ApproveAnswer  = "question"
+	ApproveCard    = "card"
 
 	Pending  = "pending"
 	Approved = "approved"
@@ -271,8 +272,12 @@ type Account struct {
 	Plan     string   `db:"plan" json:"plan"`
 	Windows  []Window `db:"windows" json:"windows"`
 	Reserve  int      `db:"reserve" json:"reserve"` // percent kept for the user
-	Error    string   `db:"error" json:"error"`
-	Read     string   `db:"read" json:"read"`
+	// Cards are resets the user was granted and has not used, and CardExpires
+	// is when the first of them is lost.
+	Cards       int    `db:"cards" json:"cards"`
+	CardExpires string `db:"card_expires" json:"card_expires"`
+	Error       string `db:"error" json:"error"`
+	Read        string `db:"read" json:"read"`
 }
 
 // Window returns the window called name.
@@ -291,9 +296,9 @@ func (s *Store) SaveAccount(a Account) error {
 	if err != nil {
 		return err
 	}
-	return s.Exec(`INSERT INTO accounts (provider, plan, windows, error, read) VALUES (?, ?, ?, ?, ?)
-		ON CONFLICT (provider) DO UPDATE SET plan = excluded.plan, windows = excluded.windows, error = excluded.error, read = excluded.read`,
-		a.Provider, a.Plan, string(w), a.Error, a.Read)
+	return s.Exec(`INSERT INTO accounts (provider, plan, windows, cards, card_expires, error, read) VALUES (?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT (provider) DO UPDATE SET plan = excluded.plan, windows = excluded.windows, cards = excluded.cards, card_expires = excluded.card_expires, error = excluded.error, read = excluded.read`,
+		a.Provider, a.Plan, string(w), a.Cards, a.CardExpires, a.Error, a.Read)
 }
 
 // Allotment is the share of a subscription's week a fleet may use, and an

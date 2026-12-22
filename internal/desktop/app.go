@@ -307,6 +307,8 @@ func (a *App) kind(kind string) string {
 		return a.t("Release", "发版")
 	case store.ApproveReply:
 		return a.t("Reply", "回复")
+	case store.ApproveCard:
+		return a.t("Reset card", "重置卡")
 	case store.ApproveAnswer:
 		return a.t("Question", "问题")
 	}

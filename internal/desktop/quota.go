@@ -57,6 +57,16 @@ func (a *App) account(name string) {
 				ui.Meter(func() float64 { return win.Get().Used }, 0, 100, &ui.MeterLevels{Warning: 80, Critical: 95, NormalColor: calm}).Label(a.span(w))
 			})
 		})
+		ui.Show(func() bool { return acc.Get().Cards > 0 }, func() {
+			ui.Text(func() string {
+				x := acc.Get()
+				out := fmt.Sprintf(a.t("Reset cards: %d", "重置卡：%d 张"), x.Cards)
+				if x.CardExpires != "" {
+					out += a.t(", the first expires ", "，最早一张过期时间：") + a.when(x.CardExpires)
+				}
+				return out + a.t(". One is used only when you approve it.", "。只有你批准才会用。")
+			}).Style(muted)
+		})
 		ui.Divider()
 		setting(a.t("Kept for you", "给你自己留着"), a.t("Percent of the week no fleet touches.", "每周额度里，舰队都不能动的百分比。"), func() {
 			a.percent(float64(acc.Peek().Reserve), a.t("Kept for you", "给你自己留着"), func(n int) {

@@ -438,6 +438,8 @@ func (e *Engine) Decide(ctx context.Context, id int64, approve bool, answer stri
 				err = e.publish(ctx, a.Payload)
 			case store.ApproveRelease:
 				err = e.publishRelease(ctx, a.ProjectID, a.Payload)
+			case store.ApproveCard:
+				err = e.useCard(ctx, a.Payload)
 			}
 			if err != nil {
 				return err

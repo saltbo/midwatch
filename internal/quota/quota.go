@@ -16,6 +16,49 @@ import (
 	"github.com/saltbo/midwatch/internal/store"
 )
 
+const (
+	codexInit  = `{"id":"init","method":"initialize","params":{"clientInfo":{"name":"midwatch","version":"1"}}}`
+	codexReady = `{"method":"initialized"}`
+)
+
+// UseCard spends one of the resets the user was granted. The same key never
+// spends a second one, so a call that broke off can be made again.
+func UseCard(ctx context.Context, provider, bin, key string) error {
+	if provider != "codex" {
+		return fmt.Errorf("%s has no reset cards", provider)
+	}
+	req, err := json.Marshal(map[string]any{"id": "usage", "method": "account/rateLimitResetCredit/consume", "params": map[string]string{"idempotencyKey": key}})
+	if err != nil {
+		return err
+	}
+	raw, err := ask(ctx, bin, []string{"app-server"}, codexInit, codexReady, string(req))
+	if err != nil {
+		return err
+	}
+	var m struct {
+		Error *struct {
+			Message string `json:"message"`
+		} `json:"error"`
+		Result struct {
+			Outcome string `json:"outcome"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return err
+	}
+	switch {
+	case m.Error != nil:
+		return errors.New(m.Error.Message)
+	case m.Result.Outcome == "reset", m.Result.Outcome == "alreadyRedeemed":
+		return nil
+	case m.Result.Outcome == "nothingToReset":
+		return errors.New("Codex has no limit to reset now, and the card was not used")
+	case m.Result.Outcome == "noCredit":
+		return errors.New("there is no reset card left")
+	}
+	return fmt.Errorf("Codex answered %q", m.Result.Outcome)
+}
+
 // Read reads the account of a provider whose program is bin.
 func Read(ctx context.Context, provider, bin string) (store.Account, error) {
 	switch provider {
@@ -29,8 +72,7 @@ func Read(ctx context.Context, provider, bin string) (store.Account, error) {
 		return claude(raw)
 	case "codex":
 		raw, err := ask(ctx, bin, []string{"app-server"},
-			`{"id":"init","method":"initialize","params":{"clientInfo":{"name":"midwatch","version":"1"}}}`,
-			`{"method":"initialized"}`,
+			codexInit, codexReady,
 			`{"id":"usage","method":"account/rateLimits/read"}`)
 		if err != nil {
 			return store.Account{}, err
@@ -139,6 +181,13 @@ func codex(raw []byte) (store.Account, error) {
 				Primary   *window `json:"primary"`
 				Secondary *window `json:"secondary"`
 			} `json:"rateLimits"`
+			Cards *struct {
+				Available int `json:"availableCount"`
+				List      []struct {
+					Status  string `json:"status"`
+					Expires int64  `json:"expiresAt"`
+				} `json:"credits"`
+			} `json:"rateLimitResetCredits"`
 		} `json:"result"`
 	}
 	if err := json.Unmarshal(raw, &m); err != nil {
@@ -148,6 +197,18 @@ func codex(raw []byte) (store.Account, error) {
 		return store.Account{}, errors.New(m.Error.Message)
 	}
 	a := store.Account{Provider: "codex", Plan: m.Result.Limits.Plan}
+	if c := m.Result.Cards; c != nil {
+		var first int64
+		for _, x := range c.List {
+			if x.Status == "available" && x.Expires > 0 && (first == 0 || x.Expires < first) {
+				first = x.Expires
+			}
+		}
+		a.Cards = c.Available
+		if first > 0 {
+			a.CardExpires = store.Stamp(time.Unix(first, 0))
+		}
+	}
 	for _, w := range []*window{m.Result.Limits.Primary, m.Result.Limits.Secondary} {
 		if w != nil {
 			name := fmt.Sprintf("%dh", w.Mins/60)

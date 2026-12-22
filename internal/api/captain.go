@@ -90,7 +90,7 @@ func (s *Server) captainOps(fleet int64) map[string]op {
 			if a.Reason == "" {
 				return nil, errors.New("say why it is cancelled")
 			}
-			return done(e.Cancel(ctx, fleet, a.ID, a.Reason))
+			return map[string]string{"result": "cancelled, and its pull request is closed if it had one"}, e.Cancel(ctx, fleet, a.ID, a.Reason)
 		}),
 		"note": take(func(_ context.Context, a struct{ Project, Kind, Text string }) (any, error) {
 			return done(e.Note(fleet, a.Project, a.Kind, a.Text))
@@ -111,6 +111,9 @@ func (s *Server) captainOps(fleet int64) map[string]op {
 				return nil, err
 			}
 			return next, e.SetTactics(fleet, next, a.Reason)
+		}),
+		"card": take(func(ctx context.Context, a struct{ Project, Provider, Reason string }) (any, error) {
+			return map[string]string{"result": "waiting for the owner's approval"}, e.Card(ctx, fleet, a.Project, a.Provider, a.Reason)
 		}),
 		"release": take(func(ctx context.Context, a struct{ Project, Repo, Tag, Notes string }) (any, error) {
 			how, err := e.Release(ctx, fleet, a.Project, a.Repo, a.Tag, a.Notes)

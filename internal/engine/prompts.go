@@ -202,6 +202,7 @@ Run `+"`./mw`"+` in this folder. It is your only way to see and to act, and it r
 - `+"`./mw rules`"+` and `+"`./mw goal`"+` write down what your owner told you about a project.
 - `+"`./mw tactics`"+` changes how the fleet works.
 - `+"`./mw release`"+` proposes a release.
+- `+"`./mw card`"+` asks your owner to spend a reset card, which makes a subscription's limits start again at once.
 
 ## Who decides what
 
