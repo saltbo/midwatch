@@ -118,6 +118,7 @@ type forge struct {
 	t      *testing.T
 	events []plugin.Event
 	checks string
+	total  int
 	failed []string
 	state  string
 	branch string
@@ -142,7 +143,7 @@ func (f *forge) Do(_ context.Context, action string, args, into any) error {
 		set(into, `{"number":7,"url":"https://github.com/o/r/pull/7"}`)
 	case "pull":
 		head := git(f.t, f.origin, "rev-parse", f.branch)
-		set(into, fmt.Sprintf(`{"state":%q,"head":%q,"checks":{"state":%q,"failed":["test: failure"],"total":1}}`, f.state, head, f.checks))
+		set(into, fmt.Sprintf(`{"state":%q,"head":%q,"checks":{"state":%q,"failed":["test: failure"],"total":%d}}`, f.state, head, f.checks, f.total))
 		return nil
 	case "merge":
 		if head := git(f.t, f.origin, "rev-parse", f.branch); head != a["head"] {
@@ -200,7 +201,7 @@ func newWorld(t *testing.T) *world {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	w := &world{t: t, forge: &forge{t: t, origin: origin, checks: "passed"}}
+	w := &world{t: t, forge: &forge{t: t, origin: origin, checks: "passed", total: 1}}
 	w.quota = map[string]store.Account{}
 	for _, p := range Providers {
 		w.quota[p] = store.Account{Provider: p, Windows: []store.Window{{Name: "7d", Used: 10, Resets: store.Stamp(time.Now().Add(72 * time.Hour))}}}
@@ -602,5 +603,30 @@ func TestRerunCI(t *testing.T) {
 	}
 	if d := w.approval().Detail; !strings.Contains(d, "Users see no crash.") || !strings.Contains(d, "Fine.") {
 		t.Errorf("the owner reads %q", d)
+	}
+}
+
+// Merging on its own needs CI that passed. Where nothing ran, the owner is
+// asked and told so.
+func TestNoChecksNoAutoMerge(t *testing.T) {
+	w := newWorld(t)
+	w.forge.total = 0
+	p, err := store.One[store.Project](w.Store, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Policy.Merge = store.Auto
+	if err := w.SetProject(p); err != nil {
+		t.Fatal(err)
+	}
+	w.until("CI is waited for", w.status(store.TaskChecking))
+	task := w.task()
+	task.Updated = store.Stamp(time.Now().Add(-time.Hour))
+	if err := store.Update(w.Store, &task, "updated"); err != nil {
+		t.Fatal(err)
+	}
+	w.until("approval", w.status(store.TaskApproval))
+	if w.forge.did("merge") != 0 || !strings.Contains(w.approval().Detail, "nothing checked this change") {
+		t.Errorf("merged %d times; the owner reads %q", w.forge.did("merge"), w.approval().Detail)
 	}
 }

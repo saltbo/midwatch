@@ -163,12 +163,14 @@ func TestGitHubPoll(t *testing.T) {
 
 func TestGitHubPull(t *testing.T) {
 	for _, tc := range []struct {
-		runs []any
-		want string
+		runs      []any
+		want      string
+		mergeable any
 	}{
-		{nil, "passed"},
-		{[]any{map[string]any{"status": "completed", "conclusion": "success"}, map[string]any{"status": "in_progress"}}, "pending"},
-		{[]any{map[string]any{"status": "completed", "conclusion": "timed_out"}, map[string]any{"status": "in_progress"}}, "failed"},
+		{nil, "passed", true},
+		{nil, "pending", nil}, // GitHub has not worked out whether it conflicts
+		{[]any{map[string]any{"status": "completed", "conclusion": "success"}, map[string]any{"status": "in_progress"}}, "pending", true},
+		{[]any{map[string]any{"status": "completed", "conclusion": "timed_out"}, map[string]any{"status": "in_progress"}}, "failed", nil},
 	} {
 		p := github(t, secret)
 		p.http = fake(func(r *http.Request) (int, any) {
@@ -186,7 +188,7 @@ func TestGitHubPull(t *testing.T) {
 					map[string]any{"id": 2, "state": "APPROVED", "user": map[string]any{"login": "bob"}},
 				}
 			}
-			return 200, map[string]any{"state": "open", "head": map[string]any{"sha": "abc"}, "mergeable": nil}
+			return 200, map[string]any{"state": "open", "head": map[string]any{"sha": "abc"}, "mergeable": tc.mergeable}
 		})
 		var out struct {
 			State      string

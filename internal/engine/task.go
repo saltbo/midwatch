@@ -186,11 +186,15 @@ func (e *Engine) stepWork(ctx context.Context, c projectContext, r store.Repo, t
 		}
 	}
 	if !ok {
-		note := ""
+		note, limit := t.Note, say(c.fleet, "Waiting out a limit: ", "碰到额度限制，等它过去：")
+		asks := say(c.fleet, "The agent asks something in its session", "智能体在它的会话里等人回答")
+		if note == asks || strings.HasPrefix(note, limit) {
+			note = "" // unless it still holds
+		}
 		if st.Status == runtime.NeedsInput {
-			note = say(c.fleet, "The agent asks something in its session", "智能体在它的会话里等人回答")
+			note = asks
 		} else if s.Error != "" && s.Ended != "" {
-			note = say(c.fleet, "Waiting out a limit: ", "碰到额度限制，等它过去：") + clip(s.Error, 200)
+			note = limit + clip(s.Error, 200)
 		}
 		return e.waiting(&t, note)
 	}
@@ -403,7 +407,7 @@ func (e *Engine) stepPull(ctx context.Context, c projectContext, r store.Repo, t
 	}
 
 	switch {
-	case decided && ask.Status == store.Approved, c.project.Policy.Merge == store.Auto:
+	case decided && ask.Status == store.Approved, c.project.Policy.Merge == store.Auto && p.Checks.Total > 0:
 		if err := e.Forge.Do(ctx, "merge", map[string]any{"repo": r.Slug, "number": t.PR, "head": t.Reviewed, "branch": t.Branch}, nil); err != nil {
 			return e.block(&t, say(c.fleet, "It could not be merged: ", "没能合并：")+err.Error())
 		}
@@ -418,8 +422,12 @@ func (e *Engine) stepPull(ctx context.Context, c projectContext, r store.Repo, t
 	case asked:
 		return nil
 	}
+	detail := t.Summary + "\n\n" + fmt.Sprintf(say(c.fleet, "**CI:** %d checks passed.", "**CI：** %d 项检查全部通过。"), p.Checks.Total)
+	if p.Checks.Total == 0 {
+		detail = t.Summary + "\n\n" + say(c.fleet, "**CI:** nothing checked this change. The repository runs no checks on pull requests.", "**CI：** 没有任何检查跑过这个改动，这个仓库没有给 PR 配 CI。")
+	}
 	if err := store.Insert(e.Store, &store.Approval{
-		ProjectID: t.ProjectID, TaskID: t.ID, Kind: store.ApproveMerge, Title: t.Title, Detail: t.Summary, URL: t.PRURL,
+		ProjectID: t.ProjectID, TaskID: t.ID, Kind: store.ApproveMerge, Title: t.Title, Detail: detail, URL: t.PRURL,
 		Payload: map[string]any{"head": t.Head}, Status: store.Pending, Created: store.Now(),
 	}); err != nil {
 		return err

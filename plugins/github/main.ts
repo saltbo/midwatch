@@ -142,12 +142,16 @@ const actions: Record<string, (a: Json) => Promise<Json>> = {
     const reviews: Json[] = await gh(`/repos/${a.repo}/pulls/${a.number}/reviews?per_page=100`);
     const latest = new Map<string, Json>();
     for (const r of reviews) if (r.state === "CHANGES_REQUESTED" || r.state === "APPROVED" || r.state === "DISMISSED") latest.set(r.user?.login, r);
+    const ci = await checks(a.repo, p.head.sha);
+    // GitHub works out whether it conflicts after a push, and says null until
+    // then. No workflow runs on a conflict, so nothing is known yet.
+    if (p.mergeable === null && !p.merged && ci.state === "passed") ci.state = "pending";
     return {
       state: p.merged ? "merged" : p.state,
       head: p.head.sha,
       merge_commit: p.merge_commit_sha ?? "",
       conflict: p.mergeable === false,
-      checks: await checks(a.repo, p.head.sha),
+      checks: ci,
       objections: [...latest.values()].filter((r) => r.state === "CHANGES_REQUESTED").map((r) => ({ id: r.id, author: r.user?.login, body: clip(r.body, 4000) })),
     };
   },
