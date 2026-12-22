@@ -120,7 +120,7 @@ func title(s string) string {
 }
 
 // room says whether a fleet may start a session on a provider now.
-func (e *Engine) room(fleetID int64, provider string) (bool, string, error) {
+func (e *Engine) room(f store.Fleet, provider string) (bool, string, error) {
 	a, err := store.One[store.Account](e.Store, "WHERE provider = ?", provider)
 	if errors.Is(err, store.ErrNotFound) {
 		return true, "", nil // not read yet: the session itself will tell
@@ -130,12 +130,12 @@ func (e *Engine) room(fleetID int64, provider string) (bool, string, error) {
 	}
 	name := title(provider)
 	if w, ok := a.Window("5h"); ok && w.Used >= 90 && fresh(w) {
-		return false, fmt.Sprintf("%s's 5-hour limit is %.0f%% used", name, w.Used), nil
+		return false, fmt.Sprintf(say(f, "%s's 5-hour limit is %.0f%% used", "%s 的 5 小时额度已用 %.0f%%"), name, w.Used), nil
 	}
 	if w, ok := a.Window("7d"); ok && w.Used >= float64(100-a.Reserve) && fresh(w) {
-		return false, fmt.Sprintf("%s's week is %.0f%% used, and %d%% is kept for you", name, w.Used, a.Reserve), nil
+		return false, fmt.Sprintf(say(f, "%s's week is %.0f%% used, and %d%% is kept for you", "%s 的周额度已用 %.0f%%，其中 %d%% 给你留着"), name, w.Used, a.Reserve), nil
 	}
-	l, err := store.One[store.Allotment](e.Store, "WHERE fleet_id = ? AND provider = ?", fleetID, provider)
+	l, err := store.One[store.Allotment](e.Store, "WHERE fleet_id = ? AND provider = ?", f.ID, provider)
 	if errors.Is(err, store.ErrNotFound) {
 		return true, "", nil
 	}
@@ -143,10 +143,10 @@ func (e *Engine) room(fleetID int64, provider string) (bool, string, error) {
 		return false, "", err
 	}
 	if l.Share == 0 {
-		return false, fmt.Sprintf("this fleet may not use %s", name), nil
+		return false, fmt.Sprintf(say(f, "This fleet may not use %s", "这支舰队不能用 %s"), name), nil
 	}
 	if l.Spent >= float64(l.Share) {
-		return false, fmt.Sprintf("this fleet used its %d%% of %s's week", l.Share, name), nil
+		return false, fmt.Sprintf(say(f, "This fleet used its %d%% of %s's week", "这支舰队用完了自己的 %d%% %s 周额度"), l.Share, name), nil
 	}
 	return true, "", nil
 }
@@ -158,8 +158,14 @@ func fresh(w store.Window) bool {
 	return err != nil || time.Now().Before(t)
 }
 
-// errNoRoom is returned while no provider may take a session.
+// errNoRoom is returned while no provider may take a session, as a noRoom that
+// says why.
 var errNoRoom = errors.New("no quota")
+
+type noRoom string
+
+func (n noRoom) Error() string        { return string(n) }
+func (n noRoom) Is(target error) bool { return target == errNoRoom }
 
 // pick chooses the model for a session: the first provider of order that has
 // room, one other than avoid when there is a choice.
@@ -174,7 +180,7 @@ func (e *Engine) pick(f store.Fleet, kind string, order []string, avoid string) 
 		if !slices.Contains(r.Providers(), p) {
 			continue
 		}
-		ok, no, err := e.room(f.ID, p)
+		ok, no, err := e.room(f, p)
 		if err != nil {
 			return store.Model{}, err
 		}
@@ -193,7 +199,7 @@ func (e *Engine) pick(f store.Fleet, kind string, order []string, avoid string) 
 	if len(why) == 0 {
 		why = []string{fmt.Sprintf("%s runs none of %s", r.Name(), strings.Join(order, ", "))}
 	}
-	return store.Model{}, fmt.Errorf("%w: %s", errNoRoom, strings.Join(why, "; "))
+	return store.Model{}, noRoom(strings.Join(why, "; "))
 }
 
 // limited reports whether a failure says that a limit was reached.

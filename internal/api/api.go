@@ -96,6 +96,9 @@ func Dial(d home.Dir, token string) (*Client, error) {
 	}}}, nil
 }
 
+// Close lets go of the connection.
+func (c *Client) Close() { c.http.CloseIdleConnections() }
+
 // Call asks the core for op.
 func (c *Client) Call(ctx context.Context, op string, args, into any) error {
 	b, err := json.Marshal(args)

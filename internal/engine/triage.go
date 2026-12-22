@@ -276,11 +276,11 @@ func (e *Engine) apply(ctx context.Context, c projectContext, ev store.Event, v 
 	if v.Reply == "" || v.Decision == "captain" || v.Decision == "nothing" {
 		return nil
 	}
-	return e.reply(ctx, c.project, ev, v.Reply, v.Decision == "close")
+	return e.reply(ctx, c.fleet, c.project, ev, v.Reply, v.Decision == "close")
 }
 
 // reply publishes an answer on an issue or pull request, or asks to.
-func (e *Engine) reply(ctx context.Context, p store.Project, ev store.Event, text string, closing bool) error {
+func (e *Engine) reply(ctx context.Context, f store.Fleet, p store.Project, ev store.Event, text string, closing bool) error {
 	number := numberOf(ev.Key)
 	if number == 0 {
 		return nil
@@ -293,9 +293,9 @@ func (e *Engine) reply(ctx context.Context, p store.Project, ev store.Event, tex
 	if p.Policy.Reply == store.Auto {
 		return e.publish(ctx, payload)
 	}
-	verb := "Reply on "
+	verb := say(f, "Reply on ", "回复 ")
 	if closing {
-		verb = "Reply on and close "
+		verb = say(f, "Reply on and close ", "回复并关闭 ")
 	}
 	return store.Insert(e.Store, &store.Approval{
 		ProjectID: p.ID, Kind: store.ApproveReply, Title: verb + ev.Title, Detail: text, URL: ev.URL,

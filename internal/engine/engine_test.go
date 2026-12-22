@@ -216,10 +216,12 @@ func newWorld(t *testing.T) *world {
 			}
 			git(t, c.dir, "add", ".")
 			git(t, c.dir, "commit", "-qm", "fix")
-			return `{"status":"ready","pr_title":"Fix the crash","pr_body":"It no longer crashes."}`
+			return `{"status":"ready","pr_title":"Fix the crash","pr_body":"It no longer crashes.","summary":"Users see no crash."}`
 		},
 		store.Review: func(*conv, string) string { return `{"verdict":"accept","summary":"Fine.","findings":[]}` },
-		store.Verify: func(*conv, string) string { return `{"verdict":"working","evidence":"I opened it."}` },
+		store.Verify: func(*conv, string) string {
+			return `{"verdict":"working","evidence":"I opened it.","report":"It runs."}`
+		},
 	}}
 	w.Engine = &Engine{
 		Store: db, Home: home.Dir(t.TempDir()), Forge: w.forge, Self: "/bin/midwatch",
@@ -454,13 +456,13 @@ func TestQuota(t *testing.T) {
 			t.Fatal(err)
 		}
 		use(w, "codex", 45)
-		if ok, why, _ := w.room(w.fleet.ID, "codex"); ok {
+		if ok, why, _ := w.room(w.fleet, "codex"); ok {
 			t.Fatal("over its share and still let in")
 		} else if !strings.Contains(why, "30%") {
 			t.Errorf("why = %q", why)
 		}
 		use(w, "codex", 0)
-		if ok, why, _ := w.room(w.fleet.ID, "codex"); !ok {
+		if ok, why, _ := w.room(w.fleet, "codex"); !ok {
 			t.Fatalf("still shut out after the reset: %s", why)
 		}
 		if !w.told("was reset early") {
@@ -575,5 +577,30 @@ func TestRemoveProject(t *testing.T) {
 	}
 	if _, err := os.Stat(w.Home.Repo(1, "")); !os.IsNotExist(err) {
 		t.Errorf("the clone is still there: %v", err)
+	}
+}
+
+// CI that broke outside the code runs again, and what was reviewed is not
+// reviewed again.
+func TestRerunCI(t *testing.T) {
+	w := newWorld(t)
+	w.forge.checks, w.forge.failed = "failed", []string{"mac: cancelled"}
+	work := w.agents.scripts[store.Work]
+	w.agents.scripts[store.Work] = func(c *conv, p string) string {
+		if !strings.Contains(p, "CI failed") {
+			return work(c, p)
+		}
+		w.forge.mu.Lock()
+		defer w.forge.mu.Unlock()
+		w.forge.checks, w.forge.failed = "passed", nil
+		return `{"status":"ready","pr_title":"Fix the crash","pr_body":"x","summary":"Nothing new."}`
+	}
+	w.until("approval", w.status(store.TaskApproval))
+	reviews, err := store.Find[store.Session](w.Store, "WHERE kind = 'review'")
+	if err != nil || len(reviews) != 1 {
+		t.Errorf("%d reviews of the same code, %v", len(reviews), err)
+	}
+	if d := w.approval().Detail; !strings.Contains(d, "Users see no crash.") || !strings.Contains(d, "Fine.") {
+		t.Errorf("the owner reads %q", d)
 	}
 }

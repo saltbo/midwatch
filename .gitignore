@@ -1,5 +1,4 @@
 /bin/
 /build/
 /dist/
-*.test
-.DS_Store
+/resources/darwin-*/

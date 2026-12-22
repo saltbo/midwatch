@@ -401,7 +401,7 @@ func (e *Engine) Release(ctx context.Context, fleetID int64, project, repo, tag,
 		return "released", e.publishRelease(ctx, p.ID, payload)
 	}
 	return "waiting for the owner's approval", store.Insert(e.Store, &store.Approval{
-		ProjectID: p.ID, Kind: store.ApproveRelease, Title: fmt.Sprintf("Release %s %s", r.Slug, tag), Detail: notes, URL: "https://github.com/" + r.Slug + "/releases",
+		ProjectID: p.ID, Kind: store.ApproveRelease, Title: r.Slug + " " + tag, Detail: notes, URL: "https://github.com/" + r.Slug + "/releases",
 		Payload: payload, Status: store.Pending, Created: store.Now(),
 	})
 }

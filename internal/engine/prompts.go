@@ -95,10 +95,13 @@ End your reply with exactly one JSON object in a json code block, with an entry 
  "lessons": []}
 ` + "```" + `
 
-"kind" is bug, feature or chore. "priority" is 0 to 3, 3 for a broken trunk or users losing data. "lessons" holds facts about this project that later watches need and cannot see in the code, usually none.
+"kind" is bug, feature or chore. "priority" is 0 to 3, 3 for a broken trunk or users losing data. "lessons" holds facts about this project that later watches need and cannot see in the code, usually none. "reason", "title" and "lessons" are read by the owner: write them in ` + c.language() + `, and the brief in the language the repository is written in.
 `)
 	return b.String()
 }
+
+// language is the name of the language the owner reads.
+func (c projectContext) language() string { return or(languages[c.fleet.Language], "English") }
 
 func (c projectContext) workPrompt(t store.Task, r store.Repo) string {
 	return fmt.Sprintf(`You build one change for a software project, in a git worktree of your own, from the trunk (%s) of %s. Midwatch pushes your commits, opens the pull request and has it reviewed. You do not push, open or merge anything, and you leave the branch as it is named.
@@ -117,11 +120,11 @@ Nobody reads along. When you would ask something that the code and the task cann
 End your reply with exactly one JSON object in a json code block:
 
 `+"```json"+`
-{"status": "ready", "pr_title": "", "pr_body": "what was wrong, what changed, how it was tested", "question": "", "notes": ""}
+{"status": "ready", "pr_title": "", "pr_body": "what was wrong, what changed, how it was tested", "summary": "", "question": "", "notes": ""}
 `+"```"+`
 
-"status" is "ready" when everything is committed and tested, or "blocked".
-`, r.Trunk, r.Slug, c.about(), t.Title, t.Brief)
+"status" is "ready" when everything is committed and tested, or "blocked". The title and body of the pull request, like your commits, are in the language the repository is written in. "summary", "question" and "notes" are for the owner, in %s: the summary says in two to four plain sentences what users will notice and what could go wrong, for someone who decides on the merge without reading code.
+`, r.Trunk, r.Slug, c.about(), t.Title, t.Brief, c.language())
 }
 
 func (c projectContext) reviewPrompt(t store.Task, r store.Repo) string {
@@ -146,8 +149,8 @@ End your reply with exactly one JSON object in a json code block:
 {"verdict": "accept", "summary": "what you checked and what you saw, in two or three sentences", "findings": []}
 `+"```"+`
 
-"verdict" is "accept" or "reject". "findings" is a list of strings, and is empty only when you accept.
-`, r.Trunk, c.about(), t.Title, t.Brief, t.Summary)
+"verdict" is "accept" or "reject". "findings" is a list of strings, and is empty only when you accept. "summary" is for the owner, in %s.
+`, r.Trunk, c.about(), t.Title, t.Brief, t.Summary, c.language())
 }
 
 func (c projectContext) verifyPrompt(t store.Task, r store.Repo) string {
@@ -173,11 +176,11 @@ Wait for deployments and workflows in the foreground, for up to 30 minutes. A he
 End your reply with exactly one JSON object in a json code block:
 
 `+"```json"+`
-{"verdict": "working", "evidence": "what you did and what you saw"}
+{"verdict": "working", "evidence": "what you did and what you saw", "report": "the same for the people who reported it, in a sentence or two"}
 `+"```"+`
 
-"verdict" is "working", "broken" or "unclear".
-`, c.about(), t.Title, t.PRURL, r.Slug, r.Trunk, t.Brief, how)
+"verdict" is "working", "broken" or "unclear". "evidence" is for the owner, in %s. "report" is published on GitHub, in the language the repository is written in, and says nothing of this machine.
+`, c.about(), t.Title, t.PRURL, r.Slug, r.Trunk, t.Brief, how, c.language())
 }
 
 // captainGuide is the captain's standing instructions, kept in its folder.

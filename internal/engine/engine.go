@@ -341,3 +341,11 @@ func token() string {
 	_, _ = rand.Read(b[:])
 	return hex.EncodeToString(b[:])
 }
+
+// say picks a text for the owner of a fleet, in the language they chose.
+func say(f store.Fleet, en, zh string) string {
+	if f.Language == "zh" {
+		return zh
+	}
+	return en
+}

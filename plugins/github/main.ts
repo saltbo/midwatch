@@ -60,7 +60,9 @@ async function thread(repo: string, item: Json): Promise<Event | null> {
 
 export async function poll(ctx: { repo: string; trunk: string; cursor: string }): Promise<{ events: Event[]; cursor: string }> {
   const { repo, trunk } = ctx;
-  const started = new Date(Date.now() - 60_000).toISOString(); // clocks differ
+  // GitHub lists a change some time after it happened. Looking back is free:
+  // what is already known is dropped by its fingerprint.
+  const started = new Date(Date.now() - 600_000).toISOString();
   const since = ctx.cursor ? `&since=${encodeURIComponent(ctx.cursor)}` : "";
   const events: Event[] = [];
 

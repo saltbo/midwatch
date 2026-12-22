@@ -128,6 +128,7 @@ type id struct {
 func (s *Server) ownerOps() map[string]op {
 	e := s.Engine
 	return map[string]op{
+		"ping": take(func(context.Context, struct{}) (any, error) { return struct{}{}, nil }),
 		"state": take(func(ctx context.Context, a struct {
 			Rev int64 `json:"rev"`
 		}) (any, error) {

@@ -29,7 +29,7 @@ func (e *Engine) dispatch(ctx context.Context, fleetID int64) error {
 	}
 	for _, t := range queued {
 		if len(running) >= f.Tactics.MaxParallel {
-			return e.waiting(&t, fmt.Sprintf("%d of %d agents are at work", len(running), f.Tactics.MaxParallel))
+			return e.waiting(&t, fmt.Sprintf(say(f, "Waits for a free agent: %d of %d are at work", "等前面的做完：%d/%d 个智能体在忙"), len(running), f.Tactics.MaxParallel))
 		}
 		m, err := e.pick(f, store.Work, f.Tactics.WorkOrder, "")
 		if errors.Is(err, errNoRoom) {
@@ -48,7 +48,7 @@ func (e *Engine) dispatch(ctx context.Context, fleetID int64) error {
 			return e.startWork(ctx, t, m)
 		}); err != nil {
 			t.Status = store.TaskBlocked
-			return errors.Join(err, e.block(&t, "it could not be started: "+err.Error()))
+			return errors.Join(err, e.block(&t, say(f, "It could not be started: ", "没能开工：")+err.Error()))
 		}
 		if started {
 			running = append(running, store.Session{})
@@ -157,6 +157,7 @@ func (e *Engine) stepWork(ctx context.Context, c projectContext, r store.Repo, t
 		Status   string `json:"status"`
 		Title    string `json:"pr_title"`
 		Body     string `json:"pr_body"`
+		Summary  string `json:"summary"`
 		Question string `json:"question"`
 		Notes    string `json:"notes"`
 	}
@@ -165,12 +166,12 @@ func (e *Engine) stepWork(ctx context.Context, c projectContext, r store.Repo, t
 			return err
 		}
 		switch {
-		case a.Status == "ready" && a.Title != "" && a.Body != "":
+		case a.Status == "ready" && a.Title != "" && a.Body != "" && a.Summary != "":
 			return nil
 		case a.Status == "blocked" && a.Question != "":
 			return nil
 		}
-		return errors.New(`"status" must be "ready" with "pr_title" and "pr_body", or "blocked" with a "question"`)
+		return errors.New(`"status" must be "ready" with "pr_title", "pr_body" and "summary", or "blocked" with a "question"`)
 	})
 	if errors.Is(err, errGaveUp) {
 		return e.block(&t, err.Error())
@@ -187,9 +188,9 @@ func (e *Engine) stepWork(ctx context.Context, c projectContext, r store.Repo, t
 	if !ok {
 		note := ""
 		if st.Status == runtime.NeedsInput {
-			note = "the agent asks something in its session"
+			note = say(c.fleet, "The agent asks something in its session", "智能体在它的会话里等人回答")
 		} else if s.Error != "" && s.Ended != "" {
-			note = "waiting out a limit: " + clip(s.Error, 200)
+			note = say(c.fleet, "Waiting out a limit: ", "碰到额度限制，等它过去：") + clip(s.Error, 200)
 		}
 		return e.waiting(&t, note)
 	}
@@ -206,7 +207,10 @@ func (e *Engine) stepWork(ctx context.Context, c projectContext, r store.Repo, t
 	if _, err := e.Git.run(ctx, t.Workdir, "push", "-q", "--no-verify", "--force", "origin", "HEAD:refs/heads/"+t.Branch); err != nil {
 		return err
 	}
-	t.Summary = a.Body
+	reviewed := head == t.Reviewed // CI had to run again, and the code is the same
+	if !reviewed {
+		t.Summary = a.Summary
+	}
 	if t.PR == 0 {
 		body := a.Body
 		if n := numberOf(t.Origin); n > 0 {
@@ -228,6 +232,9 @@ func (e *Engine) stepWork(ctx context.Context, c projectContext, r store.Repo, t
 			return err
 		}
 	}
+	if reviewed {
+		return e.move(&t, store.TaskChecking, "")
+	}
 	return e.move(&t, store.TaskReviewing, "")
 }
 
@@ -239,7 +246,7 @@ func (e *Engine) rework(ctx context.Context, t store.Task, why string) error {
 		return err
 	}
 	if t.Rounds >= c.fleet.Tactics.MaxRounds {
-		return e.block(&t, fmt.Sprintf("it was sent back %d times and still does not hold. The last reason: %s", t.Rounds, why))
+		return e.block(&t, fmt.Sprintf(say(c.fleet, "It was sent back %d times and still does not hold. The last reason: %s", "返工了 %d 次还是不行。最近一次的原因：%s"), t.Rounds, why))
 	}
 	return e.continueWork(ctx, t, why)
 }
@@ -299,7 +306,7 @@ func (e *Engine) stepReview(ctx context.Context, c projectContext, r store.Repo,
 		return errors.New(`"verdict" must be "accept" without findings, or "reject" with them`)
 	})
 	if errors.Is(err, errGaveUp) {
-		return e.block(&t, "its review could not be finished: "+err.Error())
+		return e.block(&t, say(c.fleet, "Its review could not be finished: ", "审查没能做完：")+err.Error())
 	}
 	if err != nil || !ok {
 		return err
@@ -311,7 +318,7 @@ func (e *Engine) stepReview(ctx context.Context, c projectContext, r store.Repo,
 		return e.rework(ctx, t, "A reviewer read your change and found:\n\n- "+strings.Join(a.Findings, "\n- ")+"\n\nFix what is right. Where a finding is wrong, leave the code and say why in \"pr_body\".")
 	}
 	t.Reviewed = t.Head
-	t.Summary = strings.TrimSpace(t.Summary) + "\n\nReview: " + a.Summary
+	t.Summary = strings.TrimSpace(t.Summary) + "\n\n" + say(c.fleet, "**Review:** ", "**审查：**") + a.Summary
 	return e.move(&t, store.TaskChecking, "")
 }
 
@@ -363,7 +370,7 @@ func (e *Engine) stepPull(ctx context.Context, c projectContext, r store.Repo, t
 	case p.State == "merged":
 		return errors.Join(withdraw(), e.move(&t, store.TaskVerifying, ""))
 	case p.State == "closed":
-		return errors.Join(withdraw(), e.cancel(ctx, t, "its pull request was closed"))
+		return errors.Join(withdraw(), e.cancel(ctx, t, say(c.fleet, "Its pull request was closed", "它的 PR 被关闭了")))
 	case p.Head != t.Head:
 		// Someone added commits: what was reviewed is not what is there.
 		if _, err := e.Git.run(ctx, t.Workdir, "fetch", "-q", "origin", t.Branch); err != nil {
@@ -373,11 +380,11 @@ func (e *Engine) stepPull(ctx context.Context, c projectContext, r store.Repo, t
 			return err
 		}
 		t.Head = p.Head
-		return errors.Join(withdraw(), e.move(&t, store.TaskReviewing, "someone pushed to the pull request"))
+		return errors.Join(withdraw(), e.move(&t, store.TaskReviewing, say(c.fleet, "Someone pushed to the pull request", "有人往 PR 里推了新提交，重新审查")))
 	case p.Conflict:
 		return errors.Join(withdraw(), e.rework(ctx, t, fmt.Sprintf("The trunk moved on and your branch conflicts with it. Run `git fetch origin` and rebase onto origin/%s, keeping both sides' intent, and test again.", r.Trunk)))
 	case p.Checks.State == "failed":
-		return errors.Join(withdraw(), e.rework(ctx, t, "CI failed on your branch:\n- "+strings.Join(p.Checks.Failed, "\n- ")+"\n\nRead the logs, with `gh run view --log-failed` where they are GitHub Actions. If your change is not the cause, say so and what is, as \"blocked\"."))
+		return errors.Join(withdraw(), e.rework(ctx, t, "CI failed on your branch:\n- "+strings.Join(p.Checks.Failed, "\n- ")+"\n\nRead the logs, with `gh run view --log-failed` where they are GitHub Actions. If it broke outside the code, such as a machine that never came, run it again with `gh run rerun --failed` and report \"ready\" without a new commit. If something else in the project is the cause, say what, as \"blocked\"."))
 	}
 	for _, o := range p.Objections {
 		key := fmt.Sprintf("objection/%d", o.ID)
@@ -398,7 +405,7 @@ func (e *Engine) stepPull(ctx context.Context, c projectContext, r store.Repo, t
 	switch {
 	case decided && ask.Status == store.Approved, c.project.Policy.Merge == store.Auto:
 		if err := e.Forge.Do(ctx, "merge", map[string]any{"repo": r.Slug, "number": t.PR, "head": t.Reviewed, "branch": t.Branch}, nil); err != nil {
-			return e.block(&t, "it could not be merged: "+err.Error())
+			return e.block(&t, say(c.fleet, "It could not be merged: ", "没能合并：")+err.Error())
 		}
 		return e.move(&t, store.TaskVerifying, "")
 	case decided && ask.Answer != "":
@@ -407,12 +414,12 @@ func (e *Engine) stepPull(ctx context.Context, c projectContext, r store.Repo, t
 		if err := e.Forge.Do(ctx, "close_pull", map[string]any{"repo": r.Slug, "number": t.PR}, nil); err != nil {
 			return err
 		}
-		return e.cancel(ctx, t, "you rejected it")
+		return e.cancel(ctx, t, say(c.fleet, "You rejected it", "你拒绝了它"))
 	case asked:
 		return nil
 	}
 	if err := store.Insert(e.Store, &store.Approval{
-		ProjectID: t.ProjectID, TaskID: t.ID, Kind: store.ApproveMerge, Title: "Merge: " + t.Title, Detail: t.Summary, URL: t.PRURL,
+		ProjectID: t.ProjectID, TaskID: t.ID, Kind: store.ApproveMerge, Title: t.Title, Detail: t.Summary, URL: t.PRURL,
 		Payload: map[string]any{"head": t.Head}, Status: store.Pending, Created: store.Now(),
 	}); err != nil {
 		return err
@@ -446,18 +453,19 @@ func (e *Engine) stepVerify(ctx context.Context, c projectContext, r store.Repo,
 	var a struct {
 		Verdict  string `json:"verdict"`
 		Evidence string `json:"evidence"`
+		Report   string `json:"report"`
 	}
 	_, ok, err := e.look(ctx, &s, func(reply string) error {
 		if err := runtime.Answer(reply, &a); err != nil {
 			return err
 		}
-		if (a.Verdict != "working" && a.Verdict != "broken" && a.Verdict != "unclear") || a.Evidence == "" {
-			return errors.New(`"verdict" must be "working", "broken" or "unclear", with "evidence"`)
+		if (a.Verdict != "working" && a.Verdict != "broken" && a.Verdict != "unclear") || a.Evidence == "" || a.Verdict == "working" && a.Report == "" {
+			return errors.New(`"verdict" must be "working", "broken" or "unclear", with "evidence", and with "report" when it is working`)
 		}
 		return nil
 	})
 	if errors.Is(err, errGaveUp) {
-		return e.block(&t, "it is merged, and could not be checked: "+err.Error())
+		return e.block(&t, say(c.fleet, "It is merged, and could not be checked: ", "已经合并，但没能验证：")+err.Error())
 	}
 	if err != nil || !ok {
 		return err
@@ -467,11 +475,11 @@ func (e *Engine) stepVerify(ctx context.Context, c projectContext, r store.Repo,
 	}
 	switch a.Verdict {
 	case "unclear":
-		return e.block(&t, "it is merged, and whether it works could not be seen: "+a.Evidence)
+		return e.block(&t, say(c.fleet, "It is merged, and whether it works could not be seen: ", "已经合并，但看不出是否真的好了：")+a.Evidence)
 	case "broken":
 		fix := store.Task{
 			ProjectID: t.ProjectID, RepoID: t.RepoID, Kind: "bug", Origin: t.Origin, Priority: 3, Status: store.TaskQueued,
-			Title:   "Repair: " + t.Title,
+			Title:   say(c.fleet, "Repair: ", "修复：") + t.Title,
 			Brief:   fmt.Sprintf("%s was merged and does not work for users:\n\n%s\n\nFind out why and fix it, or revert it when that is the faster way to a working product. What it was meant to do:\n\n%s", t.PRURL, a.Evidence, t.Brief),
 			Created: store.Now(), Updated: store.Now(),
 		}
@@ -481,17 +489,17 @@ func (e *Engine) stepVerify(ctx context.Context, c projectContext, r store.Repo,
 		if err := e.tell(c.fleet.ID, fmt.Sprintf("%s: %s was merged and is broken: %s\nTask %d repairs it.", c.project.Name, t.PRURL, a.Evidence, fix.ID)); err != nil {
 			return err
 		}
-		return e.end(ctx, t, store.TaskDone, fmt.Sprintf("merged, but broken; task %d repairs it", fix.ID))
+		return e.end(ctx, t, store.TaskDone, fmt.Sprintf(say(c.fleet, "Merged, but broken; task %d repairs it", "合并后发现有问题，由任务 %d 修复"), fix.ID))
 	}
-	return e.Accept(ctx, c, r, t, a.Evidence)
+	return e.Accept(ctx, c, r, t, a.Evidence, a.Report)
 }
 
 // Accept ends a task that was seen working, and tells whoever reported it.
-func (e *Engine) Accept(ctx context.Context, c projectContext, r store.Repo, t store.Task, evidence string) error {
+func (e *Engine) Accept(ctx context.Context, c projectContext, r store.Repo, t store.Task, evidence, report string) error {
 	if err := e.end(ctx, t, store.TaskDone, evidence); err != nil {
 		return err
 	}
-	if err := e.Forge.Do(ctx, "comment", map[string]any{"repo": r.Slug, "number": t.PR, "body": "Checked after the merge: " + evidence}, nil); err != nil {
+	if err := e.Forge.Do(ctx, "comment", map[string]any{"repo": r.Slug, "number": t.PR, "body": "Checked after the merge: " + report}, nil); err != nil {
 		return err
 	}
 	ev, err := store.One[store.Event](e.Store, "WHERE project_id = ? AND key = ? AND kind = 'issue'", t.ProjectID, t.Origin)
@@ -501,12 +509,12 @@ func (e *Engine) Accept(ctx context.Context, c projectContext, r store.Repo, t s
 	if err != nil {
 		return err
 	}
-	payload := map[string]any{"repo": r.Slug, "number": numberOf(ev.Key), "body": fmt.Sprintf("Fixed in %s, and checked after the merge: %s", t.PRURL, evidence), "close": true, "reason": "completed"}
+	payload := map[string]any{"repo": r.Slug, "number": numberOf(ev.Key), "body": fmt.Sprintf("Fixed in %s, and checked after the merge: %s", t.PRURL, report), "close": true, "reason": "completed"}
 	if c.project.Policy.Reply == store.Auto {
 		return e.publish(ctx, payload)
 	}
 	return store.Insert(e.Store, &store.Approval{
-		ProjectID: t.ProjectID, Kind: store.ApproveReply, Title: "Reply on and close " + ev.Title, Detail: payload["body"].(string), URL: ev.URL,
+		ProjectID: t.ProjectID, Kind: store.ApproveReply, Title: say(c.fleet, "Reply on and close ", "回复并关闭 ") + ev.Title, Detail: payload["body"].(string), URL: ev.URL,
 		Payload: payload, Status: store.Pending, Created: store.Now(),
 	})
 }

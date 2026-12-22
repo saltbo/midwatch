@@ -1,0 +1,9 @@
+{
+  "name": "Midwatch",
+  "slug": "midwatch",
+  "identifier": "dev.midwatch.app",
+  "version": "0.1.0",
+  "main": "./cmd/midwatch-app",
+  "out": "build",
+  "copyright": "Apache License 2.0"
+}
