@@ -7,6 +7,7 @@ require (
 	github.com/coder/websocket v1.8.17
 	github.com/egoist/mygo v1.0.0-beta.14
 	github.com/ncruces/go-sqlite3 v0.39.0
+	golang.org/x/sys v0.51.0
 )
 
 require (
@@ -23,7 +24,6 @@ require (
 	golang.org/x/crypto v0.60.0 // indirect
 	golang.org/x/image v0.46.0 // indirect
 	golang.org/x/net v0.63.0 // indirect
-	golang.org/x/sys v0.51.0 // indirect
 	golang.org/x/text v0.44.0 // indirect
 )
 

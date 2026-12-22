@@ -50,6 +50,7 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 	if err != nil {
 		return err
 	}
+	_ = newBoundedLog(os.Stderr, dir.Log(), maxLogSize).Trim()
 	switch args[0] {
 	case "serve":
 		return serve(ctx, dir)
