@@ -1,0 +1,156 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"log/slog"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/saltbo/midwatch/internal/api"
+	"github.com/saltbo/midwatch/internal/engine"
+	"github.com/saltbo/midwatch/internal/home"
+	"github.com/saltbo/midwatch/internal/plugin"
+	"github.com/saltbo/midwatch/internal/quota"
+	"github.com/saltbo/midwatch/internal/runtime"
+	"github.com/saltbo/midwatch/internal/store"
+	"github.com/saltbo/midwatch/plugins"
+)
+
+func serve(ctx context.Context, dir home.Dir) error {
+	if err := dir.Make(); err != nil {
+		return err
+	}
+	usePath(ctx)
+	db, err := store.Open(dir.DB())
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	self, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
+
+	gh := &githubToken{}
+	files, err := fs.Sub(plugins.FS, "github")
+	if err != nil {
+		return err
+	}
+	forge, err := plugin.Load(files, func(ctx context.Context, name string) (string, error) {
+		if name != "github" {
+			return "", fmt.Errorf("there is no credential %q", name)
+		}
+		t, err := gh.get(ctx)
+		return "Bearer " + t, err
+	})
+	if err != nil {
+		return err
+	}
+	e := &engine.Engine{
+		Store: db, Home: dir, Forge: forge, Self: self, Log: log,
+		Runtimes: map[string]runtime.Runtime{
+			"t3":     &runtime.T3{Bin: "t3", Home: os.Getenv("MIDWATCH_T3_HOME")},
+			"claude": &runtime.Claude{Bin: "claude", Dir: dir.Claude()},
+		},
+		Git: engine.Git{Base: "https://github.com/", Token: gh.get},
+		ReadQuota: func(ctx context.Context, p string) (store.Account, error) {
+			if _, err := exec.LookPath(p); err != nil {
+				return store.Account{}, fmt.Errorf("%s is not installed", p)
+			}
+			return quota.Read(ctx, p, p)
+		},
+	}
+	srv := &api.Server{Engine: e, Home: dir, Version: version, Checks: func(ctx context.Context) []api.Check {
+		return checks(ctx, e, gh)
+	}}
+
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	go func() { cancel(srv.Listen(ctx)) }()
+	// The socket says whether another core runs, so nothing starts before it.
+	select {
+	case <-ctx.Done():
+		return context.Cause(ctx)
+	case <-time.After(200 * time.Millisecond):
+	}
+	log.Info("on watch", "version", version, "home", string(dir))
+	if err := e.Run(ctx); err != nil {
+		return err
+	}
+	if err := context.Cause(ctx); err != nil && !errors.Is(err, context.Canceled) {
+		return err
+	}
+	return nil
+}
+
+func checks(ctx context.Context, e *engine.Engine, gh *githubToken) []api.Check {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	say := func(name string, err error) api.Check {
+		c := api.Check{Name: name}
+		if err != nil {
+			c.Error = err.Error()
+		}
+		return c
+	}
+	_, ghErr := gh.get(ctx)
+	r, err := e.Runtime()
+	if err != nil {
+		return []api.Check{say("github", ghErr), say("runtime", err)}
+	}
+	return []api.Check{say("github", ghErr), say(r.Name(), r.Check(ctx))}
+}
+
+// githubToken is the token of the user's gh, read again now and then because
+// it can be replaced.
+type githubToken struct {
+	mu   sync.Mutex
+	val  string
+	read time.Time
+}
+
+func (g *githubToken) get(ctx context.Context) (string, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.val != "" && time.Since(g.read) < 10*time.Minute {
+		return g.val, nil
+	}
+	if _, err := exec.LookPath("gh"); err != nil {
+		return "", errors.New("the GitHub command line (gh) is not installed")
+	}
+	out, err := exec.CommandContext(ctx, "gh", "auth", "token", "--hostname", "github.com").Output()
+	if err != nil {
+		return "", errors.New("GitHub is not signed in: run `gh auth login`")
+	}
+	g.val, g.read = strings.TrimSpace(string(out)), time.Now()
+	return g.val, nil
+}
+
+// usePath takes the PATH of the user's shell: a service, or an app opened
+// from the Dock, starts with one that has none of the user's programs.
+func usePath(ctx context.Context) {
+	sh := os.Getenv("SHELL")
+	if sh == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	const mark = "midwatch-path:"
+	out, err := exec.CommandContext(ctx, sh, "-lic", "printf '\\n"+mark+"%s\\n' \"$PATH\"").Output()
+	if err != nil {
+		return
+	}
+	for _, l := range strings.Split(string(out), "\n") {
+		if p, ok := strings.CutPrefix(l, mark); ok && p != "" {
+			_ = os.Setenv("PATH", p+string(filepath.ListSeparator)+os.Getenv("PATH"))
+		}
+	}
+}

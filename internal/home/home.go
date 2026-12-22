@@ -2,6 +2,8 @@
 package home
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -30,8 +32,16 @@ func (d Dir) Make() error { return os.MkdirAll(string(d), 0o700) }
 // DB is the database.
 func (d Dir) DB() string { return d.join("midwatch.db") }
 
-// Socket is where the core listens.
-func (d Dir) Socket() string { return d.join("midwatch.sock") }
+// Socket is where the core listens. Systems allow a socket's path about a
+// hundred bytes, so a data directory deeper than that has it elsewhere.
+func (d Dir) Socket() string {
+	p := d.join("midwatch.sock")
+	if len(p) < 100 {
+		return p
+	}
+	sum := sha256.Sum256([]byte(d))
+	return filepath.Join(os.TempDir(), "midwatch-"+hex.EncodeToString(sum[:6])+".sock")
+}
 
 // OwnerToken is the file with the token of the user's own programs.
 func (d Dir) OwnerToken() string { return d.join("owner.token") }
