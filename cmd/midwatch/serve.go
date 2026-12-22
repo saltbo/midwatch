@@ -27,6 +27,11 @@ func serve(ctx context.Context, dir home.Dir) error {
 	if err := dir.Make(); err != nil {
 		return err
 	}
+	bounded := newBoundedLog(os.Stderr, dir.Log(), maxLogSize)
+	_ = bounded.Trim()
+	logCtx, stopLog := context.WithCancel(ctx)
+	defer stopLog()
+	go bounded.Run(logCtx)
 	usePath(ctx)
 	db, err := store.Open(dir.DB())
 	if err != nil {
@@ -37,7 +42,7 @@ func serve(ctx context.Context, dir home.Dir) error {
 	if err != nil {
 		return err
 	}
-	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
+	log := slog.New(slog.NewTextHandler(bounded, nil))
 
 	gh := &githubToken{}
 	files, err := fs.Sub(plugins.FS, "github")
