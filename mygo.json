@@ -5,5 +5,13 @@
   "version": "0.1.0",
   "main": "./cmd/midwatch-app",
   "out": "build",
-  "copyright": "Apache License 2.0"
+  "copyright": "Apache License 2.0",
+  "macos": {
+    "signingIdentity": "Developer ID Application: Bo Yan (9CKZB9227P)",
+    "signCommand": "scripts/sign-mac.sh %1"
+  },
+  "updates": {
+    "publicKey": "gSiKqLIiQT+7CgzhKFGelo4J4zqN4rAjUOZ9XCJklZk=",
+    "github": "saltbo/midwatch"
+  }
 }

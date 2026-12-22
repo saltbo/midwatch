@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/plugins/updater"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/saltbo/midwatch/internal/api"
@@ -35,6 +36,16 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	mygo.Use(updater.Plugin)
+	mygo.App.SetMenu(mygo.NewMenu([]*mygo.MenuItem{
+		{Label: "Midwatch", Submenu: []*mygo.MenuItem{
+			{Role: mygo.RoleAbout}, updater.MenuItem(), mygo.Separator(),
+			{Role: mygo.RoleHide}, {Role: mygo.RoleHideOthers}, {Role: mygo.RoleUnhide}, mygo.Separator(),
+			{Role: mygo.RoleQuit},
+		}},
+		{Role: mygo.RoleEditMenu},
+		{Role: mygo.RoleWindowMenu},
+	}))
 	m := &shell{dir: dir}
 	mygo.App.WhenReady(m.ready)
 	if err := mygo.App.Run(); err != nil {
