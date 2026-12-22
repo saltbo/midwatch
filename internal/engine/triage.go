@@ -280,7 +280,9 @@ func (e *Engine) apply(ctx context.Context, c projectContext, ev store.Event, v 
 	if err := store.Update(e.Store, &ev, "status", "outcome"); err != nil {
 		return err
 	}
-	if v.Reply == "" || v.Decision == "captain" || v.Decision == "nothing" {
+	// Taking over a project must not write to everyone who ever reported
+	// something: an old issue taken up is answered when it is fixed.
+	if v.Reply == "" || v.Decision == "captain" || v.Decision == "nothing" || ev.Backlog && v.Decision == "task" {
 		return nil
 	}
 	return e.reply(ctx, c.fleet, c.project, ev, v.Reply, v.Decision == "close")
@@ -297,7 +299,7 @@ func (e *Engine) reply(ctx context.Context, f store.Fleet, p store.Project, ev s
 		return err
 	}
 	payload := map[string]any{"repo": repo.Slug, "number": number, "body": text, "close": closing && ev.Kind == "issue", "reason": "not_planned"}
-	if p.Policy.Reply == store.Auto {
+	if p.Policy.Reply == store.Auto && !ev.Backlog {
 		return e.publish(ctx, payload)
 	}
 	verb := say(f, "Reply on ", "回复 ")

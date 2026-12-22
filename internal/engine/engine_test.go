@@ -237,6 +237,10 @@ func newWorld(t *testing.T) *world {
 	if _, err := w.NewProject(t.Context(), w.fleet.ID, "R", "", []string{"o/r"}); err != nil {
 		t.Fatal(err)
 	}
+	// It was watched before the issue came.
+	if err := w.Store.Exec("UPDATE repos SET cursor = 'c'"); err != nil {
+		t.Fatal(err)
+	}
 	w.forge.events = []plugin.Event{{Key: "issue/1", Fingerprint: "a", Kind: "issue", Title: "#1 Crash", URL: "https://github.com/o/r/issues/1", Body: "It crashes"}}
 	return w
 }
@@ -664,5 +668,32 @@ func TestNothingToChange(t *testing.T) {
 	w.until("blocked", w.status(store.TaskBlocked))
 	if w.forge.did("create_pull") != 0 || !w.told("It already works.") {
 		t.Fatalf("forge = %v", w.forge.log)
+	}
+}
+
+func TestTakingOverWritesToNobody(t *testing.T) {
+	for _, decision := range []string{"task", "close"} {
+		t.Run(decision, func(t *testing.T) {
+			w := newWorld(t)
+			if err := w.Store.Exec("UPDATE repos SET cursor = ''"); err != nil {
+				t.Fatal(err)
+			}
+			if decision == "close" {
+				w.agents.scripts[store.Triage] = func(*conv, string) string {
+					return `{"items":[{"item":1,"decision":"close","reason":"Old.","reply":"This works since 1.2."}],"lessons":[]}`
+				}
+			}
+			asked := func() bool {
+				_, err := store.One[store.Approval](w.Store, "WHERE status = 'pending'")
+				return err == nil
+			}
+			w.until("the owner is asked", asked)
+			if w.forge.did("comment")+w.forge.did("close_issue") != 0 {
+				t.Fatalf("forge = %v", w.forge.log)
+			}
+			if a := w.approval(); (a.Kind == store.ApproveReply) != (decision == "close") {
+				t.Fatalf("approval = %+v", a)
+			}
+		})
 	}
 }
