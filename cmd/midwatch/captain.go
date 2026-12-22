@@ -30,7 +30,7 @@ const captainUsage = `The captain's tool. It reaches this fleet alone.
   ./mw live-check <project> < text          how a merged change is seen working
   ./mw tactics                              how the fleet works now
   ./mw tactics '<json>' <reason>            change it; name only the fields that change
-  ./mw release <project>                    what each repository last released
+  ./mw release <project>                    what each repository last released, and the commits since
   ./mw release <project> --tag v1.2.3 [--repo owner/name] < notes
   ./mw card <project> <provider> <reason>   ask the owner to use a reset card; name the project that needs it most
 

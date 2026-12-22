@@ -413,12 +413,19 @@ func (e *Engine) publishRelease(ctx context.Context, projectID int64, payload ma
 	return e.record(projectID, 0, store.Decision, fmt.Sprintf("Released %v %v.", payload["repo"], payload["tag"]))
 }
 
-// LatestRelease is the tag a repository last released.
-func (e *Engine) LatestRelease(ctx context.Context, repo string) (string, error) {
-	var r struct {
-		Tag string `json:"tag"`
-	}
-	return r.Tag, e.Forge.Do(ctx, "latest_release", map[string]any{"repo": repo}, &r)
+// Released is what a repository released last, and the titles of the commits
+// its trunk has that the release has not.
+type Released struct {
+	Tag       string   `json:"tag"`
+	Published string   `json:"published"`
+	Since     []string `json:"since"`
+}
+
+// LatestRelease looks up the last release of a repository.
+func (e *Engine) LatestRelease(ctx context.Context, repo store.Repo) (Released, error) {
+	var r Released
+	err := e.Forge.Do(ctx, "latest_release", map[string]any{"repo": repo.Slug, "trunk": repo.Trunk}, &r)
+	return r, err
 }
 
 // Decide is the user's answer to an approval. What it allows is done at once,

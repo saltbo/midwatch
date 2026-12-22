@@ -201,7 +201,7 @@ Run `+"`./mw`"+` in this folder. It is your only way to see and to act, and it r
 - `+"`./mw decide`"+` and `+"`./mw learn`"+` record what later sessions of a project must know. What you do not record is lost to them.
 - `+"`./mw rules`"+` and `+"`./mw goal`"+` write down what your owner told you about a project.
 - `+"`./mw tactics`"+` changes how the fleet works.
-- `+"`./mw release`"+` proposes a release.
+- `+"`./mw release`"+` proposes a release. Look with `+"`./mw release <project>`"+` first: the notes tell what changed since the last one, and nothing that is out already.
 - `+"`./mw card`"+` asks your owner to spend a reset card, which makes a subscription's limits start again at once.
 
 ## Who decides what

@@ -54,9 +54,9 @@ func (s *Server) captainOps(fleet int64) map[string]op {
 			if err != nil {
 				return nil, err
 			}
-			out := map[string]string{}
+			out := map[string]engine.Released{}
 			for _, r := range repos {
-				if out[r.Slug], err = e.LatestRelease(ctx, r.Slug); err != nil {
+				if out[r.Slug], err = e.LatestRelease(ctx, r); err != nil {
 					return nil, err
 				}
 			}

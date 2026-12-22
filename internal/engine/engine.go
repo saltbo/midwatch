@@ -65,6 +65,15 @@ var (
 
 // Run works until ctx ends.
 func (e *Engine) Run(ctx context.Context) error {
+	fleets, err := store.Find[store.Fleet](e.Store, "")
+	if err != nil {
+		return err
+	}
+	for _, f := range fleets { // a new version may tell its captains more
+		if _, err := e.quarters(f); err != nil {
+			return err
+		}
+	}
 	t := time.NewTicker(tickEvery)
 	defer t.Stop()
 	for {

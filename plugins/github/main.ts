@@ -167,7 +167,9 @@ const actions: Record<string, (a: Json) => Promise<Json>> = {
   },
   async latest_release(a) {
     const r = await gh(`/repos/${a.repo}/releases/latest`, "GET", undefined, true);
-    return r ? { tag: r.tag_name, published: r.published_at, url: r.html_url } : { tag: "" };
+    if (!r) return { tag: "", since: [] };
+    const c = await gh(`/repos/${a.repo}/compare/${encodeURIComponent(r.tag_name)}...${encodeURIComponent(a.trunk)}`);
+    return { tag: r.tag_name, published: r.published_at, since: c.commits.map((x: Json) => x.commit.message.split("\n")[0]) };
   },
   async release(a) {
     const r = await gh(`/repos/${a.repo}/releases`, "POST", { tag_name: a.tag, target_commitish: a.trunk, name: a.tag, body: a.notes });
