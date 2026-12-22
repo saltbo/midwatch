@@ -32,7 +32,7 @@ Download the disk image from [Releases](https://github.com/saltbo/midwatch/relea
 
 ## What it may do
 
-By default Midwatch replies to issues and opens pull requests on its own, and asks before it merges or releases. Each can be changed for each project. A project or a whole fleet can be paused at any time.
+By default Midwatch replies to issues and opens pull requests on its own, and asks before it merges, releases or spends a Codex reset card. All but the card can be changed for each project. A project or a whole fleet can be paused at any time.
 
 Know this before you give it a repository:
 
