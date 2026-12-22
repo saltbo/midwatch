@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 )
 
@@ -50,4 +51,25 @@ func run(ctx context.Context, dir, stdin, name string, args ...string) (string, 
 		return out.String(), fmt.Errorf("%s %s: %w: %s", name, args[0], err, msg)
 	}
 	return out.String(), nil
+}
+
+// dropWorktree removes a worktree and its branch. One that is already gone is
+// no error, and git itself refuses to remove a repository's main checkout.
+func dropWorktree(ctx context.Context, dir, branch string) error {
+	if _, err := os.Stat(dir); errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	common, err := run(ctx, dir, "", "git", "rev-parse", "--path-format=absolute", "--git-common-dir")
+	if err != nil {
+		return err
+	}
+	repo := filepath.Dir(strings.TrimSpace(common))
+	if _, err := run(ctx, repo, "", "git", "worktree", "remove", "--force", dir); err != nil {
+		return err
+	}
+	if branch == "" {
+		return nil
+	}
+	_, err = run(ctx, repo, "", "git", "branch", "-D", branch)
+	return err
 }

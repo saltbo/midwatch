@@ -227,10 +227,7 @@ func (c *Claude) Forget(ctx context.Context, ref string) error {
 		return err
 	}
 	if s.Repo != "" {
-		if _, err := run(ctx, s.Repo, "", "git", "worktree", "remove", "--force", s.Workdir); err != nil {
-			return err
-		}
-		if _, err := run(ctx, s.Repo, "", "git", "branch", "-D", s.Branch); err != nil {
+		if err := dropWorktree(ctx, s.Workdir, s.Branch); err != nil {
 			return err
 		}
 	}

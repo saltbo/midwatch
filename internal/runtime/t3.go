@@ -327,6 +327,13 @@ func (t *T3) Stop(ctx context.Context, ref string) error {
 	}
 }
 
-// Forget implements Runtime. T3 keeps its threads and cleans its worktrees
-// itself, as the user set it to.
-func (*T3) Forget(context.Context, string) error { return nil }
+// Forget implements Runtime. The thread stays readable in T3; only its worktree
+// goes, because T3 keeps one for every thread and a watch starts many a day.
+func (t *T3) Forget(ctx context.Context, ref string) error {
+	id, _ := splitRef(ref)
+	th, err := t.show(ctx, id, 1)
+	if err != nil || th.Thread.WorktreePath == "" {
+		return err
+	}
+	return dropWorktree(ctx, th.Thread.WorktreePath, th.Thread.Branch)
+}

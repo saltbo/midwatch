@@ -151,7 +151,14 @@ func (e *Engine) finish(ctx context.Context, s store.Session) error {
 	if err != nil {
 		return err
 	}
-	return errors.Join(store.Update(e.Store, &s, "status", "ended"), r.Forget(ctx, s.Ref))
+	if err := store.Update(e.Store, &s, "status", "ended"); err != nil {
+		return err
+	}
+	// What it leaves on disk must not cost the answer it gave.
+	if err := r.Forget(ctx, s.Ref); err != nil {
+		e.Log.Warn("clean up after a session", "session", s.ID, "err", err)
+	}
+	return nil
 }
 
 func (v verdicts) check(events []store.Event, repos []store.Repo) error {
