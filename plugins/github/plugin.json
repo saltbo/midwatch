@@ -1,0 +1,10 @@
+{
+  "name": "github",
+  "version": "1.0.0",
+  "description": "Issues, pull requests and failed trunk runs of a GitHub repository.",
+  "hosts": ["api.github.com"],
+  "auth": { "api.github.com": "github" },
+  "actions": [
+    "repo", "comment", "close_issue", "create_pull", "pull", "merge", "close_pull", "release", "latest_release"
+  ]
+}

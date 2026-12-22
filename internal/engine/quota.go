@@ -1,0 +1,203 @@
+package engine
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/saltbo/midwatch/internal/store"
+)
+
+// Providers are the providers whose accounts Midwatch knows.
+var Providers = []string{"claude", "codex"}
+
+// stepQuota reads the accounts, charges the fleets for what their sessions
+// used, and tells the captains when the ground shifted.
+func (e *Engine) stepQuota(ctx context.Context) error {
+	if store.Since(e.Store.Setting("quota.read")) < quotaEvery {
+		return nil
+	}
+	if err := e.Store.SetSetting("quota.read", store.Now()); err != nil {
+		return err
+	}
+	var errs []error
+	for _, p := range Providers {
+		now, err := e.ReadQuota(ctx, p)
+		old, oldErr := store.One[store.Account](e.Store, "WHERE provider = ?", p)
+		if oldErr != nil && !errors.Is(oldErr, store.ErrNotFound) {
+			return oldErr
+		}
+		now.Provider, now.Read = p, store.Now()
+		if err != nil {
+			// The last good reading stays; only the error is new.
+			now, now.Error = old, err.Error()
+			now.Provider = p
+			errs = append(errs, e.Store.SaveAccount(now))
+			continue
+		}
+		errs = append(errs, e.Store.SaveAccount(now), e.charge(p, old, now))
+		if oldErr == nil {
+			for _, news := range shifts(old, now, time.Now()) {
+				errs = append(errs, e.tellAll(news))
+			}
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// charge estimates what each fleet used between two readings. A vendor only
+// tells what the whole account used, so all of it is laid on the sessions
+// that ran, which counts the user's own use at the time as the fleet's: a
+// fleet may stop early, and never late.
+func (e *Engine) charge(provider string, old, now store.Account) error {
+	was, ok1 := old.Window("7d")
+	is, ok2 := now.Window("7d")
+	if !ok1 || !ok2 {
+		return nil
+	}
+	used := is.Used - was.Used
+	if used < 0 {
+		if err := e.Store.Exec("UPDATE allotments SET spent = 0 WHERE provider = ?", provider); err != nil {
+			return err
+		}
+		used = is.Used
+	}
+	if used == 0 {
+		return nil
+	}
+	ran, err := store.Find[store.Session](e.Store, "WHERE provider = ? AND (status = ? OR ended > ?)", provider, store.SessionRunning, old.Read)
+	if err != nil || len(ran) == 0 {
+		return err
+	}
+	for _, s := range ran {
+		if err := e.Store.Exec(`INSERT INTO allotments (fleet_id, provider, spent) VALUES (?, ?, ?)
+			ON CONFLICT (fleet_id, provider) DO UPDATE SET spent = spent + excluded.spent`, s.FleetID, provider, used/float64(len(ran))); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// shifts says what changed about an account that a plan made before would not
+// expect.
+func shifts(old, now store.Account, at time.Time) []string {
+	var out []string
+	name := title(now.Provider)
+	if old.Plan != "" && now.Plan != old.Plan {
+		out = append(out, fmt.Sprintf("%s's plan changed from %s to %s.", name, old.Plan, now.Plan))
+	}
+	for _, w := range now.Windows {
+		was, ok := old.Window(w.Name)
+		if !ok || w.Name == "5h" {
+			continue
+		}
+		due, _ := time.Parse(time.RFC3339, was.Resets)
+		next, _ := time.Parse(time.RFC3339, w.Resets)
+		left := next.Sub(at).Round(time.Hour)
+		switch {
+		case w.Used < was.Used-1 && at.Before(due.Add(-10*time.Minute)):
+			out = append(out, fmt.Sprintf("%s's %s limit was reset early: it went from %.0f%% to %.0f%% used, and resets next in %s. There is more room than planned.", name, w.Name, was.Used, w.Used, left))
+		case w.Used < was.Used-1:
+			out = append(out, fmt.Sprintf("%s's %s limit started again: %.0f%% used, next reset in %s.", name, w.Name, w.Used, left))
+		case math.Abs(next.Sub(due).Hours()) > 1:
+			out = append(out, fmt.Sprintf("%s's %s limit now resets in %s, not when it was going to (%s).", name, w.Name, left, was.Resets))
+		case was.Used < 80 && w.Used >= 80:
+			out = append(out, fmt.Sprintf("%s's %s limit is %.0f%% used, and resets in %s.", name, w.Name, w.Used, left))
+		}
+	}
+	return out
+}
+
+func title(s string) string {
+	if s == "" {
+		return s
+	}
+	return strings.ToUpper(s[:1]) + s[1:]
+}
+
+// room says whether a fleet may start a session on a provider now.
+func (e *Engine) room(fleetID int64, provider string) (bool, string, error) {
+	a, err := store.One[store.Account](e.Store, "WHERE provider = ?", provider)
+	if errors.Is(err, store.ErrNotFound) {
+		return true, "", nil // not read yet: the session itself will tell
+	}
+	if err != nil {
+		return false, "", err
+	}
+	name := title(provider)
+	if w, ok := a.Window("5h"); ok && w.Used >= 90 && fresh(w) {
+		return false, fmt.Sprintf("%s's 5-hour limit is %.0f%% used", name, w.Used), nil
+	}
+	if w, ok := a.Window("7d"); ok && w.Used >= float64(100-a.Reserve) && fresh(w) {
+		return false, fmt.Sprintf("%s's week is %.0f%% used, and %d%% is kept for you", name, w.Used, a.Reserve), nil
+	}
+	l, err := store.One[store.Allotment](e.Store, "WHERE fleet_id = ? AND provider = ?", fleetID, provider)
+	if errors.Is(err, store.ErrNotFound) {
+		return true, "", nil
+	}
+	if err != nil {
+		return false, "", err
+	}
+	if l.Share == 0 {
+		return false, fmt.Sprintf("this fleet may not use %s", name), nil
+	}
+	if l.Spent >= float64(l.Share) {
+		return false, fmt.Sprintf("this fleet used its %d%% of %s's week", l.Share, name), nil
+	}
+	return true, "", nil
+}
+
+// fresh reports whether a window's reading still holds: past its reset, it
+// starts from nothing.
+func fresh(w store.Window) bool {
+	t, err := time.Parse(time.RFC3339, w.Resets)
+	return err != nil || time.Now().Before(t)
+}
+
+// errNoRoom is returned while no provider may take a session.
+var errNoRoom = errors.New("no quota")
+
+// pick chooses the model for a session: the first provider of order that has
+// room, one other than avoid when there is a choice.
+func (e *Engine) pick(f store.Fleet, kind string, order []string, avoid string) (store.Model, error) {
+	r, err := e.Runtime()
+	if err != nil {
+		return store.Model{}, err
+	}
+	var why []string
+	var second string
+	for _, p := range order {
+		if !slices.Contains(r.Providers(), p) {
+			continue
+		}
+		ok, no, err := e.room(f.ID, p)
+		if err != nil {
+			return store.Model{}, err
+		}
+		switch {
+		case !ok:
+			why = append(why, no)
+		case p == avoid:
+			second = p
+		default:
+			return e.model(p, kind), nil
+		}
+	}
+	if second != "" {
+		return e.model(second, kind), nil
+	}
+	if len(why) == 0 {
+		why = []string{fmt.Sprintf("%s runs none of %s", r.Name(), strings.Join(order, ", "))}
+	}
+	return store.Model{}, fmt.Errorf("%w: %s", errNoRoom, strings.Join(why, "; "))
+}
+
+// limited reports whether a failure says that a limit was reached.
+func limited(msg string) bool {
+	m := strings.ToLower(msg)
+	return strings.Contains(m, "usage limit") || strings.Contains(m, "rate limit") || strings.Contains(m, "hit your limit") || strings.Contains(m, "usage_limit")
+}

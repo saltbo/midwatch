@@ -1,0 +1,51 @@
+// Package home knows where Midwatch keeps its files.
+package home
+
+import (
+	"os"
+	"path/filepath"
+	"strconv"
+)
+
+// Dir is Midwatch's data directory.
+type Dir string
+
+// Default is MIDWATCH_HOME, or ~/.midwatch.
+func Default() (Dir, error) {
+	if d := os.Getenv("MIDWATCH_HOME"); d != "" {
+		abs, err := filepath.Abs(d)
+		return Dir(abs), err
+	}
+	h, err := os.UserHomeDir()
+	return Dir(filepath.Join(h, ".midwatch")), err
+}
+
+func (d Dir) join(parts ...string) string {
+	return filepath.Join(append([]string{string(d)}, parts...)...)
+}
+
+// Make creates the directory, for the user alone.
+func (d Dir) Make() error { return os.MkdirAll(string(d), 0o700) }
+
+// DB is the database.
+func (d Dir) DB() string { return d.join("midwatch.db") }
+
+// Socket is where the core listens.
+func (d Dir) Socket() string { return d.join("midwatch.sock") }
+
+// OwnerToken is the file with the token of the user's own programs.
+func (d Dir) OwnerToken() string { return d.join("owner.token") }
+
+// Log is the core's log.
+func (d Dir) Log() string { return d.join("midwatch.log") }
+
+// Fleet is the folder a fleet's captain works in.
+func (d Dir) Fleet(id int64) string { return d.join("fleets", strconv.FormatInt(id, 10)) }
+
+// Repo is Midwatch's own clone of a repository, one for each project that has it.
+func (d Dir) Repo(id int64, name string) string {
+	return d.join("repos", strconv.FormatInt(id, 10), name)
+}
+
+// Claude is where the direct Claude Code runtime keeps its conversations.
+func (d Dir) Claude() string { return d.join("claude") }
