@@ -60,6 +60,12 @@ func (e *Engine) sync(ctx context.Context, id int64) (c store.Connection, err er
 			if err := e.clone(ctx, c, path); err != nil {
 				return err
 			}
+			// From here on it is known to be this connection's, also when it
+			// cannot be brought up to date.
+			c.Path = path
+			if err := store.Update(e.Store, &c, "path"); err != nil {
+				return err
+			}
 		}
 		if err := e.update(ctx, c, path); err != nil {
 			return fmt.Errorf("the clone at %s: %w", path, err)
@@ -108,14 +114,17 @@ func (e *Engine) origin(ctx context.Context, path string) (string, error) {
 	return "", nil
 }
 
+// partialClone is the folder a clone is made in. No repository has a name with
+// a tilde, so it is never a clone of anyone.
+const partialClone = "~partial"
+
 // clone makes a new clone at path. What is there goes only once the new one is
 // complete, and is moved aside unless it is certain that nothing is in it.
 func (e *Engine) clone(ctx context.Context, c store.Connection, path string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	// No repository has a name with a tilde, so this is no clone of anyone.
-	partial := filepath.Join(filepath.Dir(path), "~partial")
+	partial := filepath.Join(filepath.Dir(path), partialClone)
 	if err := os.RemoveAll(partial); err != nil {
 		return err
 	}
@@ -154,6 +163,45 @@ func (e *Engine) makeWay(c store.Connection, path string) error {
 	}
 	if e.Log != nil {
 		e.Log.Warn("moved legacy clone", "connection", c.ID, "from", path, "to", moved, "clone", c.Clone)
+	}
+	return nil
+}
+
+// dropClone removes the clone of a connection that is gone. Beside it there may
+// be clones of other repositories: those that Midwatch 0.1 left, and those that
+// were moved aside. They may hold work that is nowhere else, so only the clone
+// on record goes, and whatever else is there stays, even if it looks like one
+// of the same repository.
+func (e *Engine) dropClone(c store.Connection) error {
+	dir := e.Home.Repo(c.ID, "")
+	folder, err := os.Stat(dir)
+	if os.IsNotExist(err) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	drop := []string{partialClone}
+	if c.Path != "" {
+		// Data that was copied from another folder names the clone there.
+		path := filepath.Clean(c.Path)
+		if in, err := os.Stat(filepath.Dir(path)); err == nil && os.SameFile(in, folder) {
+			drop = append(drop, filepath.Base(path))
+		}
+	}
+	for _, name := range drop {
+		if err := os.RemoveAll(filepath.Join(dir, name)); err != nil {
+			return err
+		}
+	}
+	left, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	if len(left) == 0 {
+		return os.Remove(dir)
+	}
+	if e.Log != nil {
+		e.Log.Warn("kept what is not the clone of a removed project", "connection", c.ID, "path", dir, "entries", len(left))
 	}
 	return nil
 }
