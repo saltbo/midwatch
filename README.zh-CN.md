@@ -56,6 +56,12 @@ midwatch mw status
 
 数据在 `~/.midwatch`，也可以用 `MIDWATCH_HOME` 指定。`midwatch service uninstall` 停止值守，数据保留。
 
+核心修改已有数据库前，会在它旁边写一份 SQLite 副本，例如
+`core.db.backup-v1`，其中的数字是迁移前的数据库版本。只保留最近三份。
+要退回旧版本，先停掉核心，把 `core.db` 改名保存，再把对应的副本改名为
+`core.db`，然后启动旧版本核心。保留旁边的 `blobs/` 目录不动。它保存数据库
+引用的正文，这些副本共用同一份正文文件。
+
 ## 开发
 
 只需要 Go。`make check` 就是 CI 跑的内容，`make app` 把应用构建到 `build/`。

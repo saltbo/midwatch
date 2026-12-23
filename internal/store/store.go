@@ -9,9 +9,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -25,12 +28,15 @@ var schema string
 // migrations bring a database from version i to i+1. Released entries never change.
 var migrations = []string{schema}
 
+const backupKeep = 3
+
 // ErrNotFound is returned when no row matches.
 var ErrNotFound = errors.New("not found")
 
 // Store is the database, and tells its watchers when anything changed.
 type Store struct {
 	db    *sql.DB
+	path  string
 	q     querier // the database, or the transaction this store is of
 	watch *watch
 	types *types
@@ -58,7 +64,7 @@ func Open(path string) (*Store, error) {
 	}
 	// One connection serialises writers, and keeps pragmas in force.
 	db.SetMaxOpenConns(1)
-	s := &Store{db: db, q: db, watch: &watch{rev: 1, changed: make(chan struct{})}, types: newTypes(), blobs: filepath.Join(filepath.Dir(path), "blobs")}
+	s := &Store{db: db, path: path, q: db, watch: &watch{rev: 1, changed: make(chan struct{})}, types: newTypes(), blobs: filepath.Join(filepath.Dir(path), "blobs")}
 	if err := s.migrate(); err != nil {
 		return nil, errors.Join(err, db.Close())
 	}
@@ -73,6 +79,19 @@ func (s *Store) migrate() error {
 	if v > len(migrations) {
 		return fmt.Errorf("the database is from a newer Midwatch (version %d, this one knows %d)", v, len(migrations))
 	}
+	if v < len(migrations) {
+		var tables int
+		if err := s.db.QueryRow("SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").Scan(&tables); err != nil {
+			return err
+		}
+		// A new database has no user tables yet. Any existing schema is worth
+		// keeping before it is changed, even when its tables have no rows.
+		if v > 0 || tables > 0 {
+			if err := s.backup(v); err != nil {
+				return fmt.Errorf("backup before migration from version %d: %w", v, err)
+			}
+		}
+	}
 	for ; v < len(migrations); v++ {
 		tx, err := s.db.Begin()
 		if err != nil {
@@ -85,6 +104,102 @@ func (s *Store) migrate() error {
 			return errors.Join(err, tx.Rollback())
 		}
 		if err := tx.Commit(); err != nil {
+			return err
+		}
+	}
+	_ = s.pruneBackups()
+	return nil
+}
+
+func (s *Store) backup(version int) error {
+	path := s.dbPath()
+	if _, err := os.Stat(path); err != nil {
+		return err
+	}
+	dir := filepath.Dir(path)
+	base := filepath.Base(path)
+	name := fmt.Sprintf("%s.backup-v%d", path, version)
+	if _, err := os.Stat(name); err == nil {
+		if s.validBackup(name, version) {
+			return nil
+		}
+		if err := os.Remove(name); err != nil {
+			return fmt.Errorf("remove unusable backup %s: %w", name, err)
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+
+	tmpDir, err := os.MkdirTemp(dir, "."+base+".backup-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmpDir)
+	tmpPath := filepath.Join(tmpDir, "core.db")
+	quoted := strings.ReplaceAll(tmpPath, "'", "''")
+	if _, err := s.db.Exec("VACUUM INTO '" + quoted + "'"); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmpPath, 0o600); err != nil {
+		return err
+	}
+	// A hard link publishes the complete file without replacing an existing
+	// good backup. The temporary name is removed by the deferred cleanup.
+	if err := os.Link(tmpPath, name); err != nil {
+		if errors.Is(err, os.ErrExist) && s.validBackup(name, version) {
+			return nil
+		}
+		return err
+	}
+	return nil
+}
+
+func (s *Store) dbPath() string {
+	return s.path
+}
+
+func (s *Store) validBackup(path string, version int) bool {
+	db, err := sql.Open("sqlite3", "file:"+path+"?mode=ro")
+	if err != nil {
+		return false
+	}
+	defer db.Close()
+	var got int
+	if err := db.QueryRow("PRAGMA user_version").Scan(&got); err != nil || got != version {
+		return false
+	}
+	var integrity string
+	if err := db.QueryRow("PRAGMA integrity_check").Scan(&integrity); err != nil {
+		return false
+	}
+	return integrity == "ok"
+}
+
+func (s *Store) pruneBackups() error {
+	path := s.dbPath()
+	matches, err := filepath.Glob(path + ".backup-v*")
+	if err != nil {
+		return err
+	}
+	type backup struct {
+		path    string
+		version int
+	}
+	backups := make([]backup, 0, len(matches))
+	for _, match := range matches {
+		n, ok := strings.CutPrefix(match, path+".backup-v")
+		version, err := strconv.Atoi(n)
+		if !ok || err != nil || version < 0 {
+			continue
+		}
+		backups = append(backups, backup{match, version})
+	}
+	sort.Slice(backups, func(i, j int) bool { return backups[i].version > backups[j].version })
+	if len(backups) <= backupKeep {
+		return nil
+	}
+	for _, old := range backups[backupKeep:] {
+		if err := os.Remove(old.path); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
 	}
