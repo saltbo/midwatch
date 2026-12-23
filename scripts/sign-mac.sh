@@ -16,7 +16,9 @@ fi
 sign "$app/Contents/Resources/bin/midwatch"
 sign "$app"
 [ "${NOTARIZE:-}" = 1 ] || exit 0
-zip=$(mktemp -d)/Midwatch.zip
+dir=$(mktemp -d)
+trap 'rm -r "${dir:?}"' EXIT
+zip=$dir/Midwatch.zip
 ditto -c -k --keepParent "$app" "$zip"
 asc notarization submit --file "$zip" --wait --output table
 xcrun stapler staple "$app"
