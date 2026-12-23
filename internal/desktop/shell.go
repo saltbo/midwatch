@@ -2,7 +2,6 @@ package desktop
 
 import (
 	"fmt"
-	"strings"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -15,8 +14,8 @@ import (
 func (a *App) View() {
 	a.ctx = ui.Current()
 	themes(a.ctx)
-	ui.Shortcut(ui.Cmd, ui.Key1, func() { a.Open("approvals") })
-	ui.Shortcut(ui.Cmd, ui.Key2, func() { a.Open("tasks") })
+	ui.Shortcut(ui.Cmd, ui.Key1, func() { a.Open("jobs") })
+	ui.Shortcut(ui.Cmd, ui.Key2, func() { a.Open("mail") })
 	ui.Shortcut(ui.Cmd, ui.Key3, func() { a.Open("quota") })
 	ui.Shortcut(ui.Cmd, ui.KeyComma, func() { a.Open("settings") })
 	ui.Dynamic(func() { // made anew when the language changes
@@ -79,7 +78,7 @@ func (a *App) watch() {
 			})
 		})
 	})
-	a.taskDialog()
+	a.jobDialog()
 	a.addProjectDialog()
 	a.addFleetDialog()
 }
@@ -97,16 +96,18 @@ func (a *App) troubled() {
 func (a *App) page(p string) {
 	var id int64
 	switch {
-	case p == "approvals":
-		a.approvals()
-	case p == "tasks":
-		a.tasks()
+	case p == "jobs":
+		a.jobs()
+	case p == "mail":
+		a.mail()
 	case p == "quota":
 		a.quota()
 	case p == "settings":
 		a.settings()
 	case scan(p, "chat/%d", &id):
 		a.chat(id)
+	case scan(p, "book/%d", &id):
+		a.book(id)
 	case scan(p, "project/%d", &id):
 		a.project(id)
 	}
@@ -119,21 +120,21 @@ func scan(p, format string, id *int64) bool {
 
 func (a *App) sidebar() {
 	fleets := look(a, func(st *api.State) []int64 { return ids(st.Fleets, func(f api.Fleet) int64 { return f.ID }) })
-	waiting := look(a, func(st *api.State) int { return len(pending(st)) })
-	open := look(a, func(st *api.State) int { return len(openTasks(st)) })
+	stuck := look(a, func(st *api.State) int { return len(jobsIn(st, 0, store.JobStuck)) })
+	unread := look(a, openMail)
 	page := ui.NewSignal(a.Page.Peek())
 	ui.Watch(a.Page.Get, func(p, _ string) { page.Set(p) })
 	ui.Watch(page.Get, func(p, _ string) { a.Open(p) })
 	ui.Column().Style(s.Width(232), s.Height(s.Fill), s.Background(s.Palette.Surface)).Children(func() {
 		ui.Box().Style(s.Height(44), s.Width(s.Fill)).DragWindow()
 		ui.Sidebar(page, func() {
-			ui.SidebarItem("approvals", approveIcon, a.t("Waiting for you", "等你决定")).Children(func() {
-				ui.Show(func() bool { return waiting.Get() > 0 }, func() {
-					ui.Badge(func() string { return fmt.Sprint(waiting.Get()) }).Style(s.Background(lantern), s.TextColor(s.Palette.Background))
+			ui.SidebarItem("jobs", jobsIcon, a.t("Jobs", "任务")).Children(func() {
+				ui.Show(func() bool { return stuck.Get() > 0 }, func() {
+					ui.Badge(func() string { return fmt.Sprint(stuck.Get()) }).Style(s.Background(lantern), s.TextColor(s.Palette.Background))
 				})
 			})
-			ui.SidebarItem("tasks", tasksIcon, a.t("Tasks", "任务")).Children(func() {
-				ui.Show(func() bool { return open.Get() > 0 }, func() { ui.Badge(func() string { return fmt.Sprint(open.Get()) }) })
+			ui.SidebarItem("mail", mailIcon, a.t("Mailbox", "信箱")).Children(func() {
+				ui.Show(func() bool { return unread.Get() > 0 }, func() { ui.Badge(func() string { return fmt.Sprint(unread.Get()) }) })
 			})
 			ui.SidebarItem("quota", quotaIcon, a.t("Quota", "额度"))
 			ui.For(fleets, func(id int64) int64 { return id }, func(id int64) {
@@ -149,6 +150,7 @@ func (a *App) sidebar() {
 							ui.Badge(func() string { return fmt.Sprint(a.unread.Get()[id]) }).Style(s.Background(s.Palette.Accent), s.TextColor(s.Palette.AccentText))
 						})
 					})
+					ui.SidebarItem(fmt.Sprintf("book/%d", id), bookIcon, a.t("How it works", "工作方式"))
 					ui.For(projects, func(p int64) int64 { return p }, func(p int64) {
 						pr := look(a, func(st *api.State) api.Project { return projectOf(st, p) })
 						ui.SidebarItem(fmt.Sprintf("project/%d", p), projectIcon, func() string { return pr.Get().Name }).Children(func() {
@@ -175,16 +177,12 @@ func (a *App) summary(st *api.State) string {
 		if f.Paused {
 			paused++
 		}
-		for _, p := range f.Projects {
-			if p.Watching {
+		if f.Office != nil {
+			running++
+		}
+		for _, j := range f.Jobs {
+			if j.Status == store.JobRunning {
 				running++
-			}
-			for _, t := range p.Tasks {
-				for _, x := range t.Sessions {
-					if x.Status == store.SessionRunning {
-						running++
-					}
-				}
 			}
 		}
 	}
@@ -202,20 +200,6 @@ func (a *App) summary(st *api.State) string {
 	return a.t("On watch, all quiet", "值守中，一切安静")
 }
 
-func openTasks(st *api.State) []int64 {
-	var out []int64
-	for _, f := range st.Fleets {
-		for _, p := range f.Projects {
-			for _, t := range p.Tasks {
-				if t.Open() {
-					out = append(out, t.ID)
-				}
-			}
-		}
-	}
-	return out
-}
-
 func (a *App) repair() {
 	go func() {
 		err := a.Repair(a.background())
@@ -223,13 +207,4 @@ func (a *App) repair() {
 			a.Post(func() { a.toast(err.Error(), true) })
 		}
 	}()
-}
-
-// links is a link for each repository of a project.
-func links(repos []store.Repo) string {
-	var out []string
-	for _, r := range repos {
-		out = append(out, r.Slug)
-	}
-	return strings.Join(out, ", ")
 }

@@ -13,28 +13,19 @@ import (
 	"github.com/saltbo/midwatch/internal/store"
 )
 
-// Git runs git with the user's token, for Midwatch's own clones.
+// Git runs git for Midwatch's own clones.
 type Git struct {
-	// Token returns the token for the host the clones come from.
-	Token func(ctx context.Context) (string, error)
-	// Base is where clones come from, "https://github.com/".
-	Base string
+	// Helpers are git's credential helpers by URL prefix. They are set in each
+	// clone, so an agent pushes from its worktree as its owner would.
+	Helpers map[string]string
 }
 
 func (g Git) run(ctx context.Context, dir string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
-	full := []string{"-c", "credential.helper=", "-c", `credential.helper=!f() { echo username=x-access-token; echo "password=$MIDWATCH_GIT_TOKEN"; }; f`}
-	cmd := exec.CommandContext(ctx, "git", append(full, args...)...)
+	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
-	if args[0] == "clone" || args[0] == "fetch" || args[0] == "push" {
-		tok, err := g.Token(ctx)
-		if err != nil {
-			return "", err
-		}
-		cmd.Env = append(cmd.Env, "MIDWATCH_GIT_TOKEN="+tok)
-	}
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	if err := cmd.Run(); err != nil {
@@ -43,55 +34,44 @@ func (g Git) run(ctx context.Context, dir string, args ...string) (string, error
 	return strings.TrimSpace(out.String()), nil
 }
 
-// sync clones the repository, or brings its clone up to date. Its working
-// tree is the trunk's latest commit, for sessions that only read.
-func (e *Engine) sync(ctx context.Context, r *store.Repo) error {
-	return e.hold(ctx, fmt.Sprintf("clone/%d", r.ID), func() error { return e.syncNow(ctx, r) })
-}
-
-func (e *Engine) syncNow(ctx context.Context, r *store.Repo) error {
-	if r.Path == "" {
-		path := e.Home.Repo(r.ID, filepath.Base(r.Slug))
+// sync clones a connection's files, or brings the clone up to date. Its
+// working tree is the trunk's latest commit, for the captain to read.
+func (e *Engine) sync(ctx context.Context, id int64) (c store.Connection, err error) {
+	err = e.hold(ctx, fmt.Sprintf("clone/%d", id), func() error {
+		if c, err = store.Get[store.Connection](e.Store, id); err != nil || c.Clone == "" {
+			return err
+		}
+		path := e.Home.Repo(c.ID, strings.TrimSuffix(filepath.Base(c.Clone), ".git"))
 		if _, err := os.Stat(filepath.Join(path, ".git")); err != nil {
+			// A clone that broke off is started over: nothing in it is anyone's.
+			if err := os.RemoveAll(path); err != nil {
+				return err
+			}
 			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 				return err
 			}
-			if _, err := e.Git.run(ctx, "", "clone", "-q", e.Git.Base+r.Slug+".git", path); err != nil {
+			args := []string{"clone", "-q"}
+			for url, h := range e.Git.Helpers {
+				args = append(args, "-c", "credential."+url+".helper=", "-c", "credential."+url+".helper="+h)
+			}
+			if _, err := e.Git.run(ctx, "", append(args, c.Clone, path)...); err != nil {
 				return err
 			}
 		}
-		r.Path = path
-		return store.Update(e.Store, r, "path")
-	}
-	if _, err := e.Git.run(ctx, r.Path, "fetch", "-q", "--prune", "origin"); err != nil {
-		return err
-	}
-	_, err := e.Git.run(ctx, r.Path, "checkout", "-q", "--force", "--detach", "origin/"+r.Trunk)
-	return err
-}
-
-// delivered checks what a work session left behind: its commits, and nothing
-// uncommitted. It returns the head, or why the work cannot be taken.
-func (e *Engine) delivered(ctx context.Context, dir, trunk string) (head, problem string, err error) {
-	dirty, err := e.Git.run(ctx, dir, "status", "--porcelain")
-	if err != nil {
-		return "", "", err
-	}
-	if dirty != "" {
-		return "", "these files are not committed:\n" + clip(dirty, 1500), nil
-	}
-	n, err := e.Git.run(ctx, dir, "rev-list", "--count", "origin/"+trunk+"..HEAD")
-	if err != nil {
-		return "", "", err
-	}
-	if n == "0" {
-		return "", "the branch has no commits of its own", nil
-	}
-	head, err = e.Git.run(ctx, dir, "rev-parse", "HEAD")
-	return head, "", err
+		if _, err := e.Git.run(ctx, path, "fetch", "-q", "--prune", "origin"); err != nil {
+			return err
+		}
+		if _, err := e.Git.run(ctx, path, "checkout", "-q", "--force", "--detach", "origin/"+c.Trunk); err != nil {
+			return err
+		}
+		c.Path = path
+		return store.Update(e.Store, &c, "path")
+	})
+	return c, err
 }
 
 func clip(s string, n int) string {
+	s = strings.TrimSpace(s)
 	if len(s) <= n {
 		return s
 	}

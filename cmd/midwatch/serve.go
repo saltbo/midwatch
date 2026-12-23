@@ -52,11 +52,7 @@ func serve(ctx context.Context, dir home.Dir) error {
 	log := slog.New(slog.NewTextHandler(bounded, nil))
 
 	gh := &githubToken{}
-	files, err := fs.Sub(plugins.FS, "github")
-	if err != nil {
-		return err
-	}
-	forge, err := plugin.Load(files, func(ctx context.Context, name string) (string, error) {
+	kinds, err := loadPlugins(func(ctx context.Context, name string) (string, error) {
 		if name != "github" {
 			return "", fmt.Errorf("there is no credential %q", name)
 		}
@@ -67,12 +63,13 @@ func serve(ctx context.Context, dir home.Dir) error {
 		return err
 	}
 	e := &engine.Engine{
-		Store: db, Home: dir, Forge: forge, Self: self, Log: log,
+		Store: db, Home: dir, Plugins: kinds, Self: self, Log: log,
 		Runtimes: map[string]runtime.Runtime{
 			"t3":     &runtime.T3{Bin: "t3", Home: os.Getenv("MIDWATCH_T3_HOME")},
 			"claude": &runtime.Claude{Bin: "claude", Dir: dir.Claude()},
 		},
-		Git: engine.Git{Base: "https://github.com/", Token: gh.get},
+		Git: engine.Git{Helpers: map[string]string{"https://github.com": "!gh auth git-credential"}},
+		Ask: runtime.Ask,
 		ReadQuota: func(ctx context.Context, p string) (store.Account, error) {
 			if _, err := exec.LookPath(p); err != nil {
 				return store.Account{}, fmt.Errorf("%s is not installed", p)
@@ -81,9 +78,20 @@ func serve(ctx context.Context, dir home.Dir) error {
 		},
 		UseCard: func(ctx context.Context, p, key string) error { return quota.UseCard(ctx, p, p, key) },
 	}
-	srv := &api.Server{Engine: e, Home: dir, Version: version, Checks: func(ctx context.Context) []api.Check {
-		return checks(ctx, e, gh)
-	}}
+	if err := e.Declare(); err != nil {
+		return err
+	}
+	srv := &api.Server{Engine: e, Home: dir, Version: version,
+		Checks: func(ctx context.Context) []api.Check { return checks(ctx, e, gh) },
+		Providers: func() (have []string) {
+			for _, p := range engine.Providers {
+				if _, err := exec.LookPath(p); err == nil {
+					have = append(have, p)
+				}
+			}
+			return have
+		},
+	}
 
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
@@ -94,6 +102,9 @@ func serve(ctx context.Context, dir home.Dir) error {
 		return context.Cause(ctx)
 	case <-time.After(200 * time.Millisecond):
 	}
+	if err := e.Recover(); err != nil {
+		return err
+	}
 	log.Info("on watch", "version", version, "home", string(dir))
 	if err := e.Run(ctx); err != nil {
 		return err
@@ -102,6 +113,27 @@ func serve(ctx context.Context, dir home.Dir) error {
 		return err
 	}
 	return nil
+}
+
+// loadPlugins loads the plugins Midwatch comes with.
+func loadPlugins(creds plugin.Credentials) (map[string]*plugin.Plugin, error) {
+	dirs, err := fs.ReadDir(plugins.FS, ".")
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]*plugin.Plugin{}
+	for _, d := range dirs {
+		files, err := fs.Sub(plugins.FS, d.Name())
+		if err != nil {
+			return nil, err
+		}
+		p, err := plugin.Load(files, creds)
+		if err != nil {
+			return nil, err
+		}
+		out[p.Name] = p
+	}
+	return out, nil
 }
 
 func checks(ctx context.Context, e *engine.Engine, gh *githubToken) []api.Check {

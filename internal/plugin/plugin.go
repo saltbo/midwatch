@@ -1,6 +1,7 @@
-// Package plugin runs Midwatch's plugins: TypeScript that reports events and
-// performs actions, and nothing else. A plugin reaches only the hosts its
-// manifest names, and never holds the credentials its requests carry.
+// Package plugin runs Midwatch's plugins. A plugin connects something outside:
+// it declares what it keeps, and reports how that stands and what happened to
+// it. It reaches only the hosts its manifest names, and never holds the
+// credentials its requests carry.
 package plugin
 
 import (
@@ -16,23 +17,22 @@ import (
 	"time"
 
 	"github.com/MoeForge/moejs"
-	"github.com/MoeForge/moejs/eventloop"
-	"github.com/MoeForge/moejs/webapi"
+
+	"github.com/saltbo/midwatch/internal/script"
+	"github.com/saltbo/midwatch/internal/store"
 )
 
-const (
-	callTimeout = 60 * time.Second
-	memoryLimit = 64 << 20
-)
+const callTimeout = 2 * time.Minute
 
 // Manifest is a plugin's plugin.json.
 type Manifest struct {
-	Name        string            `json:"name"`
-	Version     string            `json:"version"`
-	Description string            `json:"description"`
-	Hosts       []string          `json:"hosts"`   // hosts it may reach
-	Auth        map[string]string `json:"auth"`    // host → credential the core adds
-	Actions     []string          `json:"actions"` // what it can be asked to do
+	Name        string                `json:"name"`
+	Version     string                `json:"version"`
+	Description string                `json:"description"`
+	Target      string                `json:"target"` // what it connects to, for a person: "owner/name"
+	Hosts       []string              `json:"hosts"`  // hosts it may reach
+	Auth        map[string]string     `json:"auth"`   // host → credential the core adds
+	Types       map[string]store.Type `json:"types"`  // what it keeps; "issue" is stored as name/issue
 }
 
 // Credentials returns the value of the Authorization header for a credential
@@ -40,7 +40,7 @@ type Manifest struct {
 type Credentials func(ctx context.Context, name string) (string, error)
 
 // Plugin is a loaded plugin. Every call runs in a new sandbox, so calls share
-// nothing but what the engine keeps for them.
+// nothing but what the core keeps for them.
 type Plugin struct {
 	Manifest
 	mod   *moejs.Module
@@ -58,12 +58,20 @@ func Load(dir fs.FS, creds Credentials) (*Plugin, error) {
 	if err := json.Unmarshal(b, &p.Manifest); err != nil {
 		return nil, fmt.Errorf("plugin.json: %w", err)
 	}
-	if p.Name == "" {
-		return nil, errors.New("plugin.json: no name")
+	if p.Name == "" || p.Name == "core" || p.Name == "own" {
+		return nil, fmt.Errorf("plugin.json: %q is not a name for a plugin", p.Name)
+	}
+	if len(p.Hosts) == 0 {
+		return nil, fmt.Errorf("%s: names no hosts", p.Name)
 	}
 	for host := range p.Auth {
 		if !slices.Contains(p.Hosts, host) {
 			return nil, fmt.Errorf("%s: auth for %s, which is not in hosts", p.Name, host)
+		}
+	}
+	for name, t := range p.Types {
+		if err := store.CheckType(p.Name+"/"+name, t); err != nil {
+			return nil, err
 		}
 	}
 	src, err := fs.ReadFile(dir, "main.ts")
@@ -76,80 +84,58 @@ func Load(dir fs.FS, creds Credentials) (*Plugin, error) {
 	return p, nil
 }
 
-// Event is something a source saw.
-type Event struct {
-	Key         string `json:"key"`         // names the thing, the same each time
-	Fingerprint string `json:"fingerprint"` // changes when there is something new about it
-	Kind        string `json:"kind"`
-	Title       string `json:"title"`
-	URL         string `json:"url"`
-	Author      string `json:"author"`
-	Body        string `json:"body"`
+// Connected is what a plugin found where it was pointed at.
+type Connected struct {
+	Target string         `json:"target"` // as the other side writes it
+	Facts  map[string]any `json:"facts"`  // what agents should know of it
+	Clone  string         `json:"clone"`  // a git URL, if work is done on its files
+	Trunk  string         `json:"trunk"`  // the branch that work starts from
 }
 
-// Polled is what a look at a source found.
+// Connect checks a target before it is watched.
+func (p *Plugin) Connect(ctx context.Context, target string) (Connected, error) {
+	var out Connected
+	return out, p.call(ctx, "connect", map[string]any{"target": target}, nil, &out)
+}
+
+// Known returns the data of an object the plugin reported before, its blobs as
+// their texts, or nil.
+type Known func(typ, key string) (map[string]any, error)
+
+// Polled is what a look found.
 type Polled struct {
-	Events []Event `json:"events"`
-	Cursor string  `json:"cursor"` // where the next look starts
+	Puts   []store.Put `json:"puts"`
+	Cursor string      `json:"cursor"` // where the next look starts
 }
 
-// Poll asks the plugin what is new in repo since cursor.
-func (p *Plugin) Poll(ctx context.Context, repo, trunk, cursor string) (Polled, error) {
+// Poll asks the plugin how things stand since cursor, which is empty the
+// first time.
+func (p *Plugin) Poll(ctx context.Context, target, trunk, cursor string, known Known) (Polled, error) {
 	var out Polled
-	err := p.call(ctx, "poll", map[string]any{"repo": repo, "trunk": trunk, "cursor": cursor}, &out)
+	err := p.call(ctx, "poll", map[string]any{"target": target, "trunk": trunk, "cursor": cursor}, known, &out)
+	for i := range out.Puts {
+		out.Puts[i].Type = p.Name + "/" + out.Puts[i].Type
+	}
 	return out, err
 }
 
-// Do asks the plugin to perform one of its actions.
-func (p *Plugin) Do(ctx context.Context, action string, args, into any) error {
-	if !slices.Contains(p.Actions, action) {
-		return fmt.Errorf("%s has no action %q", p.Name, action)
-	}
-	return p.call(ctx, "action", map[string]any{"name": action, "args": args}, into)
-}
-
-func (p *Plugin) call(ctx context.Context, hook string, arg, into any) error {
+func (p *Plugin) call(ctx context.Context, hook string, arg any, known Known, into any) error {
 	ctx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
-	in, err := json.Marshal(arg)
-	if err != nil {
-		return err
+	h := script.Host{
+		Client: &http.Client{Transport: &transport{p}, Timeout: callTimeout}, Hosts: p.Hosts,
+		Funcs: map[string]func(json.RawMessage) (any, error){"known": func(in json.RawMessage) (any, error) {
+			var a [2]string
+			if err := json.Unmarshal(in, &a); err != nil || known == nil {
+				return nil, err
+			}
+			return known(p.Name+"/"+a[0], a[1])
+		}},
 	}
-	rt := moejs.NewRuntime(moejs.Options{MemoryLimit: memoryLimit, DisableDynamicCode: true})
-	loop, err := eventloop.New(rt, eventloop.Options{})
-	if err != nil {
-		return err
+	if err := script.Call(ctx, p.mod, hook, arg, h, into); err != nil {
+		return fmt.Errorf("%s: %w", p.Name, err)
 	}
-	api, err := webapi.Install(loop, webapi.Options{
-		Client:  &http.Client{Transport: &transport{p}, Timeout: callTimeout},
-		Allow:   webapi.AllowHosts(p.Hosts...),
-		Context: ctx,
-	})
-	if err != nil {
-		return err
-	}
-	defer api.Close()
-	defer context.AfterFunc(ctx, func() { loop.Interrupt(context.Cause(ctx)) })()
-
-	var result moejs.Value
-	if err := loop.Run(func(rt *moejs.Runtime) error {
-		if err := rt.Load(p.mod); err != nil {
-			return err
-		}
-		h, err := p.mod.Hook(hook)
-		if err != nil {
-			return err
-		}
-		v, err := rt.ParseJSON(in)
-		if err != nil {
-			return err
-		}
-		result, err = rt.Call(h, v)
-		return err
-	}); err != nil {
-		return fmt.Errorf("%s: %s: %w", p.Name, hook, err)
-	}
-	return p.settle(rt, hook, result, into)
+	return nil
 }
 
 // transport adds the credential of a request's host, after the sandbox let the
@@ -175,31 +161,4 @@ func (t *transport) RoundTrip(r *http.Request) (*http.Response, error) {
 
 func loopback(u *url.URL) bool {
 	return u.Hostname() == "localhost" || strings.HasPrefix(u.Hostname(), "127.")
-}
-
-// settle waits for nothing: the loop has run dry, so what a hook returned is
-// a value or a promise that is settled, or one that never will be.
-func (p *Plugin) settle(rt *moejs.Runtime, hook string, v moejs.Value, into any) error {
-	if state, res, ok := moejs.PromiseResult(v); ok {
-		switch state {
-		case moejs.PromiseFulfilled:
-			v = res
-		case moejs.PromiseRejected:
-			msg, err := rt.Get(res, "message")
-			if err != nil || msg.IsUndefined() {
-				msg = res
-			}
-			text, _ := rt.ToGo(msg)
-			return fmt.Errorf("%s: %v", p.Name, text)
-		default:
-			return fmt.Errorf("%s: %s never finished", p.Name, hook)
-		}
-	}
-	if into == nil {
-		return nil
-	}
-	if err := rt.Unmarshal(v, into); err != nil {
-		return fmt.Errorf("%s: %s returned something else than asked: %w", p.Name, hook, err)
-	}
-	return nil
 }

@@ -1,6 +1,6 @@
 <!-- @license lucide-static v1.95.0 - ISC -->
 <svg
-  class="lucide lucide-message-circle"
+  class="lucide lucide-book-open"
   xmlns="http://www.w3.org/2000/svg"
   width="24"
   height="24"
@@ -11,5 +11,6 @@
   stroke-linecap="round"
   stroke-linejoin="round"
 >
-  <path d="M2.992 16.342a2 2 0 0 1 .094 1.167l-1.065 3.29a1 1 0 0 0 1.236 1.168l3.413-.998a2 2 0 0 1 1.099.092 10 10 0 1 0-4.777-4.719" />
+  <path d="M12 5v16" />
+  <path d="M20.001 19A2 2 0 0 0 22 17V5a2 2 0 0 0-1.999-2L16 3.002A5 5 0 0 0 12 5a5 5 0 0 0-4-2H4a2 2 0 0 0-2 2v12a2 2 0 0 0 1.999 2H8a5 5 0 0 1 4 2 5 5 0 0 1 4-2z" />
 </svg>

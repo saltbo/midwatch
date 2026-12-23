@@ -64,7 +64,7 @@ func (a *App) account(name string) {
 				if x.CardExpires != "" {
 					out += a.t(", the first expires ", "，最早一张过期时间：") + a.when(x.CardExpires)
 				}
-				return out + a.t(". One is used only when you approve it.", "。只有你批准才会用。")
+				return out + a.t(". The captain uses one when the work is worth it.", "。舰长觉得值得时会用。")
 			}).Style(muted)
 		})
 		ui.Divider()

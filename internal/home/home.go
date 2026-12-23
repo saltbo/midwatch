@@ -30,7 +30,7 @@ func (d Dir) join(parts ...string) string {
 func (d Dir) Make() error { return os.MkdirAll(string(d), 0o700) }
 
 // DB is the database.
-func (d Dir) DB() string { return d.join("midwatch.db") }
+func (d Dir) DB() string { return d.join("core.db") }
 
 // Socket is where the core listens. Systems allow a socket's path about a
 // hundred bytes, so a data directory deeper than that has it elsewhere.
@@ -49,8 +49,18 @@ func (d Dir) OwnerToken() string { return d.join("owner.token") }
 // Log is the core's log.
 func (d Dir) Log() string { return d.join("midwatch.log") }
 
-// Fleet is the folder a fleet's captain works in.
-func (d Dir) Fleet(id int64) string { return d.join("fleets", strconv.FormatInt(id, 10)) }
+// Fleet is the folder of a fleet's captain, who works in the folders chat,
+// office and toolbox in it.
+func (d Dir) Fleet(id int64, parts ...string) string {
+	return d.join(append([]string{"fleets", strconv.FormatInt(id, 10)}, parts...)...)
+}
+
+// Session is where a crew member finds its tool, which must not lie among the
+// files it works on.
+func (d Dir) Session(id int64) string { return d.join("s", strconv.FormatInt(id, 10)) }
+
+// Work is the folder of a job that has no repository.
+func (d Dir) Work(job int64) string { return d.join("work", strconv.FormatInt(job, 10)) }
 
 // Repo is Midwatch's own clone of a repository, one for each project that has it.
 func (d Dir) Repo(id int64, name string) string {

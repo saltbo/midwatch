@@ -13,6 +13,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/saltbo/midwatch/internal/store"
 )
 
 // Claude runs Claude Code directly, a process for each turn. A turn writes to
@@ -33,8 +35,13 @@ type claudeSession struct {
 // Name implements Runtime.
 func (*Claude) Name() string { return "claude" }
 
-// Providers implements Runtime.
-func (*Claude) Providers() []string { return []string{"claude"} }
+// Runs implements Runtime.
+func (*Claude) Runs(provider string) bool { return provider == "claude" }
+
+// Models implements Runtime.
+func (*Claude) Models() []store.Model {
+	return []store.Model{{Provider: "claude", Model: "claude-opus-5-6"}, {Provider: "claude", Model: "claude-sonnet-5-6"}, {Provider: "claude", Model: "claude-haiku-5-5"}}
+}
 
 // Check implements Runtime.
 func (c *Claude) Check(ctx context.Context) error {

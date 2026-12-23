@@ -1,161 +1,151 @@
 package store
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+)
 
 // Fleet is a captain and the projects it looks after.
 type Fleet struct {
-	ID       int64   `db:"id" json:"id"`
-	Name     string  `db:"name" json:"name"`
-	Goal     string  `db:"goal" json:"goal"`
-	Language string  `db:"language" json:"language"`
-	Paused   bool    `db:"paused" json:"paused"`
-	Token    string  `db:"token" json:"-"`
-	Tactics  Tactics `db:"tactics" json:"tactics"`
-	Created  string  `db:"created" json:"created"`
+	ID       int64  `db:"id" json:"id"`
+	Name     string `db:"name" json:"name"`
+	Goal     string `db:"goal" json:"goal"`
+	Language string `db:"language" json:"language"`
+	Paused   bool   `db:"paused" json:"paused"`
+	Idle     bool   `db:"idle" json:"idle"` // the captain said there is no work worth queueing
+	Created  string `db:"created" json:"created"`
 }
 
-// Tactics is how a fleet works towards its goal. The captain may change it;
-// each change is kept as a Change, which the user can take back.
-type Tactics struct {
-	MaxParallel  int      `json:"max_parallel"`  // work sessions at once
-	PatrolMins   int      `json:"patrol_mins"`   // minutes between looks at each source
-	WorkOrder    []string `json:"work_order"`    // providers for work, best first
-	ReviewOrder  []string `json:"review_order"`  // providers for review, best first
-	Explore      bool     `json:"explore"`       // take improvements, not only bugs
-	MaxRounds    int      `json:"max_rounds"`    // times work is sent back before the captain is asked
-	CaptainModel Model    `json:"captain_model"` // what the captain runs on
+// Project is one thing a fleet looks after. Its crew sees nothing of others.
+type Project struct {
+	ID      int64  `db:"id" json:"id"`
+	FleetID int64  `db:"fleet_id" json:"fleet_id"`
+	Name    string `db:"name" json:"name"`
+	Goal    string `db:"goal" json:"goal"`
+	Paused  bool   `db:"paused" json:"paused"`
+	Created string `db:"created" json:"created"`
 }
 
-// Model is a provider's model and how hard it thinks.
+// Connection is something outside, such as a repository, that a plugin
+// watches for a project.
+type Connection struct {
+	ID        int64          `db:"id" json:"id"`
+	ProjectID int64          `db:"project_id" json:"project_id"`
+	Plugin    string         `db:"plugin" json:"plugin"`
+	Target    string         `db:"target" json:"target"`
+	Facts     map[string]any `db:"facts" json:"facts"`
+	Clone     string         `db:"clone" json:"-"`       // where its files come from, if it has any
+	Trunk     string         `db:"trunk" json:"trunk"`   // the branch work starts from
+	Path      string         `db:"path" json:"path"`     // Midwatch's own clone
+	Cursor    string         `db:"cursor" json:"-"`      // where the next look starts
+	Polled    string         `db:"polled" json:"polled"` // the last look
+	Error     string         `db:"error" json:"error"`
+}
+
+// Key is the key of something its plugin calls k. Two connections of a project
+// may each have an issue 1.
+func (c Connection) Key(k string) string { return c.Target + "#" + k }
+
+// Model is a provider's model and how hard it thinks. It is written
+// provider/model@effort, such as codex/gpt-6.2-sol@high.
 type Model struct {
 	Provider string `json:"provider"`
 	Model    string `json:"model"`
 	Effort   string `json:"effort"`
 }
 
-// DefaultTactics is what a new fleet starts with.
-func DefaultTactics() Tactics {
-	return Tactics{MaxParallel: 2, PatrolMins: 5, WorkOrder: []string{"codex", "claude"}, ReviewOrder: []string{"claude", "codex"}, MaxRounds: 3, CaptainModel: Model{Provider: "claude"}}
+func (m Model) String() string {
+	s := m.Provider + "/" + m.Model
+	if m.Effort != "" {
+		s += "@" + m.Effort
+	}
+	return s
 }
 
-// Policy says which acts need the user's approval, each Ask or Auto.
-type Policy struct {
-	Reply   string `json:"reply"`
-	Merge   string `json:"merge"`
-	Release string `json:"release"`
+// ParseModel reads a model as String writes it.
+func ParseModel(s string) (Model, error) {
+	p, rest, ok := strings.Cut(strings.TrimSpace(s), "/")
+	if !ok || p == "" || rest == "" {
+		return Model{}, fmt.Errorf("%q is not a model: write provider/model@effort, such as codex/gpt-6.2-sol@high", s)
+	}
+	m := Model{Provider: p, Model: rest}
+	if i := strings.LastIndex(rest, "@"); i > 0 {
+		m.Model, m.Effort = rest[:i], rest[i+1:]
+	}
+	return m, nil
 }
 
-// The values of a Policy.
+// The statuses of a Job.
 const (
-	Ask  = "ask"
-	Auto = "auto"
+	JobQueued    = "queued"
+	JobRunning   = "running"
+	JobWaiting   = "waiting" // its crew sleeps until something it named happens
+	JobDone      = "done"
+	JobStuck     = "stuck"
+	JobCancelled = "cancelled"
 )
 
-// DefaultPolicy lets agents talk and propose, and asks before what users feel.
-func DefaultPolicy() Policy { return Policy{Reply: Auto, Merge: Ask, Release: Ask} }
+// Job is one thing to get done, from start to finish, by one crew member.
+type Job struct {
+	ID           int64   `db:"id" json:"id"`
+	ProjectID    int64   `db:"project_id" json:"project_id"`
+	Title        string  `db:"title" json:"title"`
+	Brief        string  `db:"brief" json:"brief"`
+	Acceptance   string  `db:"acceptance" json:"acceptance"`
+	Model        string  `db:"model" json:"model"`
+	Backup       string  `db:"backup" json:"backup"` // used while the model has no quota
+	ConnectionID int64   `db:"connection_id" json:"connection_id"`
+	After        []int64 `db:"after" json:"after"` // jobs that must be done first
+	Refs         []int64 `db:"refs" json:"refs"`   // the objects it is about
+	Place        float64 `db:"place" json:"place"` // its place in the queue
+	Status       string  `db:"status" json:"status"`
+	Note         string  `db:"note" json:"note"`     // what it waits for, or why it stopped
+	Result       string  `db:"result" json:"result"` // what its crew reported last
+	SessionID    int64   `db:"session_id" json:"session_id"`
+	Rev          int64   `db:"rev" json:"rev"` // counts its reports
+	Created      string  `db:"created" json:"created"`
+	Started      string  `db:"started" json:"started"`
+	Updated      string  `db:"updated" json:"updated"`
+}
 
-// Project is what a captain maintains: one product, in one or more repositories.
-type Project struct {
+// Open reports whether the job still has work ahead.
+func (j Job) Open() bool { return j.Status != JobDone && j.Status != JobCancelled }
+
+// The states of a Mail.
+const (
+	MailOpen = "open"
+	MailDone = "done"
+)
+
+// Mail says that something changed: the log of an object from FromRev to
+// ToRev, or the reports of a job.
+type Mail struct {
 	ID        int64  `db:"id" json:"id"`
 	FleetID   int64  `db:"fleet_id" json:"fleet_id"`
-	Name      string `db:"name" json:"name"`
-	Goal      string `db:"goal" json:"goal"`
-	Rules     string `db:"rules" json:"rules"`
-	LiveCheck string `db:"live_check" json:"live_check"` // how a change is seen working once merged
-	Policy    Policy `db:"policy" json:"policy"`
-	Paused    bool   `db:"paused" json:"paused"`
-	Created   string `db:"created" json:"created"`
-}
-
-// Repo is a repository of a project, and Midwatch's own clone of it.
-type Repo struct {
-	ID        int64  `db:"id" json:"id"`
 	ProjectID int64  `db:"project_id" json:"project_id"`
-	Slug      string `db:"slug" json:"slug"`
-	Trunk     string `db:"trunk" json:"trunk"`
-	Path      string `db:"path" json:"path"`
-	Cursor    string `db:"cursor" json:"-"`
-	Polled    string `db:"polled" json:"polled"`
-	Error     string `db:"error" json:"error"`
+	ObjectID  *int64 `db:"object_id" json:"object_id"`
+	JobID     *int64 `db:"job_id" json:"job_id"`
+	Subject   string `db:"subject" json:"subject"`
+	FromRev   int64  `db:"from_rev" json:"from_rev"`
+	ToRev     int64  `db:"to_rev" json:"to_rev"`
+	ReadRev   int64  `db:"read_rev" json:"read_rev"`
+	JudgedRev int64  `db:"judged_rev" json:"judged_rev"`
+	Urgent    bool   `db:"urgent" json:"urgent"`
+	Why       string `db:"why" json:"why"` // the secretary's reason
+	RungRev   int64  `db:"rung_rev" json:"-"`
+	State     string `db:"state" json:"state"`
+	Until     string `db:"until" json:"until"` // put off until then
+	Outcome   string `db:"outcome" json:"outcome"`
+	Created   string `db:"created" json:"created"`
+	Updated   string `db:"updated" json:"updated"`
 }
-
-// The statuses of an Event.
-const (
-	EventNew     = "new"
-	EventReading = "reading"
-	EventHandled = "handled"
-)
-
-// Event is something a source reported: a hint to look, never an instruction.
-type Event struct {
-	ID          int64  `db:"id" json:"id"`
-	ProjectID   int64  `db:"project_id" json:"project_id"`
-	RepoID      int64  `db:"repo_id" json:"repo_id"`
-	Source      string `db:"source" json:"source"`
-	Key         string `db:"key" json:"key"`
-	Fingerprint string `db:"fingerprint" json:"-"`
-	Kind        string `db:"kind" json:"kind"`
-	Title       string `db:"title" json:"title"`
-	URL         string `db:"url" json:"url"`
-	Author      string `db:"author" json:"author"`
-	Body        string `db:"body" json:"body"`
-	Backlog     bool   `db:"backlog" json:"backlog"`
-	Status      string `db:"status" json:"status"`
-	Outcome     string `db:"outcome" json:"outcome"`
-	SessionID   int64  `db:"session_id" json:"session_id"`
-	Created     string `db:"created" json:"created"`
-	Updated     string `db:"updated" json:"updated"`
-}
-
-// The statuses of a Task, in the order a task goes through them.
-const (
-	TaskQueued    = "queued"
-	TaskWorking   = "working"
-	TaskReviewing = "reviewing"
-	TaskChecking  = "checking" // waiting for CI
-	TaskApproval  = "approval" // waiting for the user
-	TaskVerifying = "verifying"
-	TaskDone      = "done"
-	TaskBlocked   = "blocked" // waiting for the captain or the user
-	TaskCancelled = "cancelled"
-)
-
-// Task is one piece of work, from its brief to seen working.
-type Task struct {
-	ID          int64  `db:"id" json:"id"`
-	ProjectID   int64  `db:"project_id" json:"project_id"`
-	RepoID      int64  `db:"repo_id" json:"repo_id"`
-	Title       string `db:"title" json:"title"`
-	Brief       string `db:"brief" json:"brief"`
-	Kind        string `db:"kind" json:"kind"`
-	Origin      string `db:"origin" json:"origin"` // key of the event it came from
-	Priority    int    `db:"priority" json:"priority"`
-	Status      string `db:"status" json:"status"`
-	Note        string `db:"note" json:"note"` // what it waits for, or why it stopped
-	Summary     string `db:"summary" json:"summary"`
-	WorkSession int64  `db:"work_session" json:"work_session"`
-	Workdir     string `db:"workdir" json:"workdir"`
-	Branch      string `db:"branch" json:"branch"`
-	Head        string `db:"head" json:"head"`
-	Reviewed    string `db:"reviewed" json:"reviewed"` // the head a review accepted
-	PR          int    `db:"pr" json:"pr"`
-	PRURL       string `db:"pr_url" json:"pr_url"`
-	Rounds      int    `db:"rounds" json:"rounds"`
-	Checked     string `db:"checked" json:"-"`
-	Created     string `db:"created" json:"created"`
-	Updated     string `db:"updated" json:"updated"`
-}
-
-// Open reports whether the task still has work ahead.
-func (t Task) Open() bool { return t.Status != TaskDone && t.Status != TaskCancelled }
 
 // The kinds of a Session.
 const (
-	Captain = "captain"
-	Triage  = "triage"
-	Work    = "work"
-	Review  = "review"
-	Verify  = "verify"
+	Chat   = "chat"   // the captain, talking with its owner
+	Office = "office" // the captain, at its mail
+	Crew   = "crew"   // someone doing a job
 )
 
 // The statuses of a Session.
@@ -171,92 +161,84 @@ type Session struct {
 	ID        int64  `db:"id" json:"id"`
 	FleetID   int64  `db:"fleet_id" json:"fleet_id"`
 	ProjectID int64  `db:"project_id" json:"project_id"`
-	TaskID    int64  `db:"task_id" json:"task_id"`
+	JobID     int64  `db:"job_id" json:"job_id"`
 	Kind      string `db:"kind" json:"kind"`
+	Token     string `db:"token" json:"-"`
 	Runtime   string `db:"runtime" json:"runtime"`
-	Provider  string `db:"provider" json:"provider"`
 	Model     string `db:"model" json:"model"`
 	Ref       string `db:"ref" json:"ref"`
 	Status    string `db:"status" json:"status"`
 	Link      string `db:"link" json:"link"`
+	Workdir   string `db:"workdir" json:"workdir"`
 	Retries   int    `db:"retries" json:"retries"`
 	Error     string `db:"error" json:"error"`
 	Started   string `db:"started" json:"started"`
 	Ended     string `db:"ended" json:"ended"`
 }
 
+// Line is something said in a session.
+type Line struct {
+	ID        int64  `db:"id" json:"id"`
+	SessionID int64  `db:"session_id" json:"session_id"`
+	Ext       string `db:"ext" json:"-"` // the runtime's name for it
+	Role      string `db:"role" json:"role"`
+	Text      string `db:"text" json:"text"`
+	At        string `db:"at" json:"at"`
+}
+
+// Notice is news for a session that runs.
+type Notice struct {
+	ID        int64  `db:"id" json:"id"`
+	SessionID int64  `db:"session_id" json:"session_id"`
+	Text      string `db:"text" json:"text"`
+	Given     bool   `db:"given" json:"given"`
+}
+
+// Wake is when a session asked to be woken.
+type Wake struct {
+	ID        int64  `db:"id" json:"id"`
+	FleetID   int64  `db:"fleet_id" json:"fleet_id"`
+	SessionID int64  `db:"session_id" json:"session_id"` // 0 is the captain at work
+	At        string `db:"at" json:"at"`
+	Command   string `db:"command" json:"command"`
+	Dir       string `db:"dir" json:"dir"`
+	Why       string `db:"why" json:"why"`
+	Outcome   string `db:"outcome" json:"outcome"` // how the command ended
+	Due       bool   `db:"due" json:"due"`
+	Done      bool   `db:"done" json:"done"`
+	Created   string `db:"created" json:"created"`
+}
+
 // The roles of a Message.
 const (
 	RoleUser    = "user"
 	RoleCaptain = "captain"
-	RoleSystem  = "system" // Midwatch telling the captain what happened
 )
 
-// Message is a line of the conversation between the user and a captain.
+// Message is a line of the conversation between the user and a captain. One
+// of the captain's that is not Sent was written while it worked, and the
+// captain in the conversation has yet to hear of it.
 type Message struct {
 	ID      int64  `db:"id" json:"id"`
 	FleetID int64  `db:"fleet_id" json:"fleet_id"`
-	Ext     string `db:"ext" json:"-"` // the runtime's name for it
+	Ext     string `db:"ext" json:"-"`
 	Role    string `db:"role" json:"role"`
 	Text    string `db:"text" json:"text"`
 	Sent    bool   `db:"sent" json:"sent"`
 	Created string `db:"created" json:"created"`
 }
 
-// The kinds and statuses of an Approval.
-const (
-	ApproveMerge   = "merge"
-	ApproveRelease = "release"
-	ApproveReply   = "reply"
-	ApproveAnswer  = "question"
-	ApproveCard    = "card"
-
-	Pending  = "pending"
-	Approved = "approved"
-	Rejected = "rejected"
-)
-
-// Approval is something only the user can decide.
-type Approval struct {
-	ID        int64          `db:"id" json:"id"`
-	ProjectID int64          `db:"project_id" json:"project_id"`
-	TaskID    int64          `db:"task_id" json:"task_id"`
-	Kind      string         `db:"kind" json:"kind"`
-	Title     string         `db:"title" json:"title"`
-	Detail    string         `db:"detail" json:"detail"`
-	URL       string         `db:"url" json:"url"`
-	Payload   map[string]any `db:"payload" json:"payload"`
-	Status    string         `db:"status" json:"status"`
-	Answer    string         `db:"answer" json:"answer"`
-	Created   string         `db:"created" json:"created"`
-	Decided   string         `db:"decided" json:"decided"`
-}
-
-// The kinds of a Record.
-const (
-	Decision = "decision"
-	Lesson   = "lesson"
-)
-
-// Record is a decision or a lesson of a project, given to every later session of it.
-type Record struct {
+// ToolRun is one use of a command of a fleet's toolbox.
+type ToolRun struct {
 	ID        int64  `db:"id" json:"id"`
-	ProjectID int64  `db:"project_id" json:"project_id"`
-	TaskID    int64  `db:"task_id" json:"task_id"`
-	Kind      string `db:"kind" json:"kind"`
-	Text      string `db:"text" json:"text"`
-	Created   string `db:"created" json:"created"`
-}
-
-// Change is a change of tactics by the captain.
-type Change struct {
-	ID       int64   `db:"id" json:"id"`
-	FleetID  int64   `db:"fleet_id" json:"fleet_id"`
-	Reason   string  `db:"reason" json:"reason"`
-	Before   Tactics `db:"before" json:"before"`
-	After    Tactics `db:"after" json:"after"`
-	Reverted bool    `db:"reverted" json:"reverted"`
-	Created  string  `db:"created" json:"created"`
+	FleetID   int64  `db:"fleet_id" json:"fleet_id"`
+	Command   string `db:"command" json:"command"`
+	Version   int64  `db:"version" json:"version"`
+	SessionID int64  `db:"session_id" json:"session_id"`
+	Args      string `db:"args" json:"args"`
+	Error     string `db:"error" json:"error"`
+	MS        int64  `db:"ms" json:"ms"`
+	At        string `db:"at" json:"at"`
 }
 
 // Window is a stretch of time a subscription limits use in.
@@ -310,15 +292,18 @@ type Allotment struct {
 	Spent    float64 `db:"spent" json:"spent"`
 }
 
-func (Fleet) table() string     { return "fleets" }
-func (Project) table() string   { return "projects" }
-func (Repo) table() string      { return "repos" }
-func (Event) table() string     { return "events" }
-func (Task) table() string      { return "tasks" }
-func (Session) table() string   { return "sessions" }
-func (Message) table() string   { return "messages" }
-func (Approval) table() string  { return "approvals" }
-func (Record) table() string    { return "records" }
-func (Change) table() string    { return "changes" }
-func (Account) table() string   { return "accounts" }
-func (Allotment) table() string { return "allotments" }
+func (Fleet) table() string      { return "fleets" }
+func (Project) table() string    { return "projects" }
+func (Connection) table() string { return "connections" }
+func (Object) table() string     { return "objects" }
+func (Entry) table() string      { return "log" }
+func (Job) table() string        { return "jobs" }
+func (Mail) table() string       { return "mail" }
+func (Session) table() string    { return "sessions" }
+func (Line) table() string       { return "lines" }
+func (Notice) table() string     { return "notices" }
+func (Wake) table() string       { return "wakes" }
+func (Message) table() string    { return "messages" }
+func (ToolRun) table() string    { return "tool_runs" }
+func (Account) table() string    { return "accounts" }
+func (Allotment) table() string  { return "allotments" }

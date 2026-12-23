@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -22,19 +23,28 @@ import (
 var schema string
 
 // migrations bring a database from version i to i+1. Released entries never change.
-var migrations = []string{
-	schema,
-	`ALTER TABLE accounts ADD COLUMN cards INTEGER NOT NULL DEFAULT 0;
-	ALTER TABLE accounts ADD COLUMN card_expires TEXT NOT NULL DEFAULT ''`,
-}
+var migrations = []string{schema}
 
 // ErrNotFound is returned when no row matches.
 var ErrNotFound = errors.New("not found")
 
 // Store is the database, and tells its watchers when anything changed.
 type Store struct {
-	db *sql.DB
+	db    *sql.DB
+	q     querier // the database, or the transaction this store is of
+	watch *watch
+	types *types
+	blobs string
+	dirty bool // the transaction changed something
+}
 
+type querier interface {
+	Exec(query string, args ...any) (sql.Result, error)
+	Query(query string, args ...any) (*sql.Rows, error)
+	QueryRow(query string, args ...any) *sql.Row
+}
+
+type watch struct {
 	mu      sync.Mutex
 	rev     int64
 	changed chan struct{}
@@ -48,7 +58,7 @@ func Open(path string) (*Store, error) {
 	}
 	// One connection serialises writers, and keeps pragmas in force.
 	db.SetMaxOpenConns(1)
-	s := &Store{db: db, rev: 1, changed: make(chan struct{})}
+	s := &Store{db: db, q: db, watch: &watch{rev: 1, changed: make(chan struct{})}, types: newTypes(), blobs: filepath.Join(filepath.Dir(path), "blobs")}
 	if err := s.migrate(); err != nil {
 		return nil, errors.Join(err, db.Close())
 	}
@@ -84,19 +94,50 @@ func (s *Store) migrate() error {
 // Close closes the database.
 func (s *Store) Close() error { return s.db.Close() }
 
+// Tx runs fn in a transaction: all it does through the store it is given is
+// kept, or nothing. fn must not use the store Tx was called on, which waits
+// for the transaction to end.
+func (s *Store) Tx(fn func(tx *Store) error) error {
+	if s.db == nil {
+		return fn(s) // already in one
+	}
+	t, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	tx := &Store{q: t, watch: s.watch, types: s.types, blobs: s.blobs}
+	done := false
+	defer func() {
+		if !done {
+			_ = t.Rollback()
+		}
+	}()
+	if err := fn(tx); err != nil {
+		return err
+	}
+	done = true
+	if err := t.Commit(); err != nil {
+		return err
+	}
+	if tx.dirty {
+		s.touch()
+	}
+	return nil
+}
+
 // Rev is the number of the latest change.
 func (s *Store) Rev() int64 {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.rev
+	s.watch.mu.Lock()
+	defer s.watch.mu.Unlock()
+	return s.watch.rev
 }
 
 // Wait returns once something changed after rev, or ctx ends.
 func (s *Store) Wait(ctx context.Context, rev int64) int64 {
 	for {
-		s.mu.Lock()
-		now, ch := s.rev, s.changed
-		s.mu.Unlock()
+		s.watch.mu.Lock()
+		now, ch := s.watch.rev, s.watch.changed
+		s.watch.mu.Unlock()
 		if now != rev {
 			return now
 		}
@@ -109,16 +150,20 @@ func (s *Store) Wait(ctx context.Context, rev int64) int64 {
 }
 
 func (s *Store) touch() {
-	s.mu.Lock()
-	s.rev++
-	close(s.changed)
-	s.changed = make(chan struct{})
-	s.mu.Unlock()
+	if s.db == nil {
+		s.dirty = true
+		return
+	}
+	s.watch.mu.Lock()
+	s.watch.rev++
+	close(s.watch.changed)
+	s.watch.changed = make(chan struct{})
+	s.watch.mu.Unlock()
 }
 
 // Exec runs a statement that changes the database.
 func (s *Store) Exec(query string, args ...any) error {
-	_, err := s.db.Exec(query, args...)
+	_, err := s.q.Exec(query, args...)
 	if err == nil {
 		s.touch()
 	}
@@ -181,7 +226,7 @@ func Insert[T Row](s *Store, r *T) error {
 	for i, c := range cols {
 		names[i] = c.name
 	}
-	res, err := s.db.Exec("INSERT INTO "+(*r).table()+" ("+strings.Join(names, ", ")+") VALUES (?"+strings.Repeat(", ?", len(cols)-1)+")", args...)
+	res, err := s.q.Exec("INSERT INTO "+(*r).table()+" ("+strings.Join(names, ", ")+") VALUES (?"+strings.Repeat(", ?", len(cols)-1)+")", args...)
 	if err != nil {
 		return err
 	}
@@ -228,7 +273,7 @@ func Find[T Row](s *Store, clause string, args ...any) ([]T, error) {
 	for i, c := range cols {
 		names[i] = c.name
 	}
-	rows, err := s.db.Query("SELECT "+strings.Join(names, ", ")+" FROM "+zero.table()+" "+clause, args...)
+	rows, err := s.q.Query("SELECT "+strings.Join(names, ", ")+" FROM "+zero.table()+" "+clause, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -280,7 +325,7 @@ func Get[T Row](s *Store, id int64) (T, error) { return One[T](s, "WHERE id = ?"
 // Setting reads a setting, or "" when it is not set.
 func (s *Store) Setting(key string) string {
 	var v string
-	_ = s.db.QueryRow("SELECT value FROM settings WHERE key = ?", key).Scan(&v)
+	_ = s.q.QueryRow("SELECT value FROM settings WHERE key = ?", key).Scan(&v)
 	return v
 }
 

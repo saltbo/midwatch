@@ -27,7 +27,10 @@ func start(t *testing.T) (home.Dir, *store.Store) {
 	ctx, cancel := context.WithCancel(t.Context())
 	s := &Server{
 		Home: d, Version: "test", Checks: func(context.Context) []Check { return []Check{{Name: "github"}} },
-		Engine: &engine.Engine{Store: db, Home: d, Runtimes: runtimes()},
+		Engine: &engine.Engine{Store: db, Home: d, Runtimes: runtimes()}, Providers: func() []string { return []string{"codex"} },
+	}
+	if err := s.Engine.Declare(); err != nil {
+		t.Fatal(err)
 	}
 	ended := make(chan error, 1)
 	go func() { ended <- s.Listen(ctx) }()
@@ -70,6 +73,9 @@ func TestOwner(t *testing.T) {
 	if len(st.Fleets) != 1 || st.Fleets[0].Name != "Trial" || st.Version != "test" || len(st.Checks) != 1 {
 		t.Fatalf("state %+v", st)
 	}
+	if x := st.Fleets[0]; len(x.Handbook) != 3 || len(x.Messages) != 1 || !strings.HasPrefix(x.Settings.Crew, "codex/") {
+		t.Errorf("a new fleet has %d pages, %d messages, and the crew %q", len(x.Handbook), len(x.Messages), x.Settings.Crew)
+	}
 
 	// The state is sent again as soon as something changes.
 	got := make(chan State, 1)
@@ -102,8 +108,8 @@ func TestOwner(t *testing.T) {
 	_ = db
 }
 
-// A captain works with its own fleet and never decides for the user.
-func TestCaptainStaysInItsFleet(t *testing.T) {
+// A session reaches its own fleet with its own rights, and only while it lasts.
+func TestSessions(t *testing.T) {
 	d, db := start(t)
 	owner := client(t, d, "")
 	var one, two store.Fleet
@@ -112,48 +118,45 @@ func TestCaptainStaysInItsFleet(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	p := store.Project{FleetID: two.ID, Name: "Secret", Policy: store.DefaultPolicy(), Created: store.Now()}
+	p := store.Project{FleetID: two.ID, Name: "Secret", Created: store.Now()}
 	if err := store.Insert(db, &p); err != nil {
 		t.Fatal(err)
 	}
-	repo := store.Repo{ProjectID: p.ID, Slug: "o/secret", Trunk: "main"}
-	if err := store.Insert(db, &repo); err != nil {
+	s := store.Session{FleetID: one.ID, Kind: store.Office, Token: "tok", Runtime: "t3", Model: "codex/x", Ref: "1", Status: store.SessionRunning, Started: store.Now()}
+	if err := store.Insert(db, &s); err != nil {
 		t.Fatal(err)
 	}
-	task := store.Task{ProjectID: p.ID, RepoID: repo.ID, Title: "Theirs", Status: store.TaskBlocked, Created: store.Now(), Updated: store.Now()}
-	if err := store.Insert(db, &task); err != nil {
-		t.Fatal(err)
+	c := client(t, d, "tok")
+	mw := func(c *Client, a Run) (string, error) {
+		var r engine.Reply
+		return r.Text, c.Call(t.Context(), "mw", a, &r)
 	}
-	kept, err := store.Get[store.Fleet](db, one.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	c := client(t, d, kept.Token)
-	for _, op := range []string{"state", "decide", "project.set", "project.new", "share.set", "reserve.set", "fleet.set", "task.done", "runtime.set"} {
+	for _, op := range []string{"state", "project.new", "share.set", "reserve.set", "fleet.set", "runtime.set", "revert"} {
 		if err := c.Call(t.Context(), op, map[string]any{"id": 1}, nil); err == nil || !strings.Contains(err.Error(), "cannot ask") {
-			t.Errorf("a captain may %s: %v", op, err)
+			t.Errorf("a session may %s: %v", op, err)
 		}
 	}
-	for op, args := range map[string]any{
-		"project":     map[string]any{"name": "Secret"},
-		"task.show":   map[string]any{"id": task.ID},
-		"task.cancel": map[string]any{"id": task.ID, "reason": "x"},
-		"task.answer": map[string]any{"id": task.ID, "text": "x"},
-		"task.new":    map[string]any{"project": "Secret", "title": "x", "brief": "x"},
-		"note":        map[string]any{"project": "Secret", "kind": "decision", "text": "x"},
-		"direct":      map[string]any{"project": "Secret", "field": "goal", "text": "x"},
-		"release":     map[string]any{"project": "Secret", "tag": "v1"},
-	} {
-		if err := c.Call(t.Context(), op, args, nil); err == nil {
-			t.Errorf("%s reached another fleet", op)
+	// Naming another fleet does not help it.
+	if _, err := mw(c, Run{Fleet: "Two", Argv: []string{"queue", "add", "x", "--project", "Secret", "--accept", "y"}, Stdin: "z"}); err == nil || !strings.Contains(err.Error(), `no project "Secret"`) {
+		t.Errorf("err = %v", err)
+	}
+	if _, err := mw(c, Run{Argv: []string{"say", "hello"}}); err != nil {
+		t.Error(err)
+	}
+	if _, err := mw(owner, Run{Argv: []string{"status"}}); err == nil || !strings.Contains(err.Error(), "--fleet") {
+		t.Errorf("the owner of two fleets named none: %v", err)
+	}
+	if _, err := mw(owner, Run{Fleet: "Two", Argv: []string{"status"}}); err != nil {
+		t.Error(err)
+	}
+	s.Status = store.SessionEnded
+	if err := store.Update(db, &s, "status"); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []*Client{c, client(t, d, "nonsense")} {
+		if _, err := mw(c, Run{Argv: []string{"status"}}); err == nil {
+			t.Error("a token that ended, or never was, opened something")
 		}
-	}
-	var st struct{ Fleet Fleet }
-	if err := c.Call(t.Context(), "status", nil, &st); err != nil || st.Fleet.ID != one.ID || len(st.Fleet.Projects) != 0 {
-		t.Errorf("status %+v %v", st, err)
-	}
-	if err := client(t, d, "nonsense").Call(t.Context(), "status", nil, nil); err == nil {
-		t.Error("a wrong token opened something")
 	}
 }
 

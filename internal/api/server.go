@@ -18,13 +18,15 @@ import (
 	"github.com/saltbo/midwatch/internal/store"
 )
 
-// Server answers the user's programs and the captains' tools.
+// Server answers the user's programs and the tools of sessions.
 type Server struct {
 	Engine  *engine.Engine
 	Home    home.Dir
 	Version string
 	// Checks finds out what is missing on this machine.
 	Checks func(ctx context.Context) []Check
+	// Providers are those the user has the programs of.
+	Providers func() []string
 
 	mu      sync.Mutex
 	checks  []Check
@@ -88,12 +90,12 @@ func (s *Server) handler(owner string) http.Handler {
 		tok := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 		ops := ownerOps
 		if subtle.ConstantTimeCompare([]byte(tok), []byte(owner)) != 1 {
-			f, err := store.One[store.Fleet](s.Engine.Store, "WHERE token = ?", tok)
+			who, err := s.caller(tok)
 			if err != nil {
-				answer(w, http.StatusUnauthorized, map[string]string{"error": "this token opens nothing"})
+				answer(w, http.StatusUnauthorized, map[string]string{"error": "this session is over"})
 				return
 			}
-			ops = s.captainOps(f.ID)
+			ops = s.toolOps(func(string) (engine.Caller, error) { return who, nil })
 		}
 		fn, ok := ops[r.PathValue("op")]
 		if !ok {
@@ -125,9 +127,89 @@ type id struct {
 	ID int64 `json:"id"`
 }
 
-func (s *Server) ownerOps() map[string]op {
+// caller finds the session a token speaks for, while it lasts.
+func (s *Server) caller(token string) (engine.Caller, error) {
+	var c engine.Caller
+	var err error
+	if token == "" {
+		return c, store.ErrNotFound
+	}
+	if c.Session, err = store.One[store.Session](s.Engine.Store, "WHERE token = ? AND status IN ('running', 'idle')", token); err != nil {
+		return c, err
+	}
+	c.Fleet, err = store.Get[store.Fleet](s.Engine.Store, c.Session.FleetID)
+	return c, err
+}
+
+// asOwner is the owner speaking to a fleet, which need not be named while
+// there is one.
+func (s *Server) asOwner(name string) (engine.Caller, error) {
+	fs, err := store.Find[store.Fleet](s.Engine.Store, "WHERE ? IN ('', name)", name)
+	if err != nil {
+		return engine.Caller{}, err
+	}
+	switch {
+	case len(fs) == 1:
+		return engine.Caller{Fleet: fs[0]}, nil
+	case len(fs) == 0:
+		return engine.Caller{}, errors.New("there is no such fleet")
+	}
+	return engine.Caller{}, errors.New("there are several fleets: name one with --fleet")
+}
+
+// Run is a run of mw.
+type Run struct {
+	Fleet string   `json:"fleet,omitempty"` // from the owner, who has several
+	Argv  []string `json:"argv"`
+	Stdin string   `json:"stdin,omitempty"`
+	Dir   string   `json:"dir,omitempty"`
+}
+
+// ToolCall is what a command of a toolbox asks while it runs.
+type ToolCall struct {
+	Fleet string          `json:"fleet,omitempty"`
+	Op    string          `json:"op"`
+	Args  json.RawMessage `json:"args"`
+	Dir   string          `json:"dir"`
+}
+
+// Ran reports a run of a toolbox's command.
+type Ran struct {
+	Fleet string `json:"fleet,omitempty"`
+	store.ToolRun
+}
+
+// toolOps are what mw needs, for whoever runs it.
+func (s *Server) toolOps(who func(fleet string) (engine.Caller, error)) map[string]op {
 	e := s.Engine
 	return map[string]op{
+		"mw": take(func(ctx context.Context, a Run) (any, error) {
+			c, err := who(a.Fleet)
+			if err != nil {
+				return nil, err
+			}
+			return e.MW(ctx, c, a.Argv, a.Stdin, a.Dir)
+		}),
+		"tool": take(func(ctx context.Context, a ToolCall) (any, error) {
+			c, err := who(a.Fleet)
+			if err != nil {
+				return nil, err
+			}
+			return e.Tool(ctx, c, a.Op, a.Args, a.Dir)
+		}),
+		"ran": take(func(_ context.Context, a Ran) (any, error) {
+			c, err := who(a.Fleet)
+			if err != nil {
+				return nil, err
+			}
+			return done(e.Ran(c, a.ToolRun))
+		}),
+	}
+}
+
+func (s *Server) ownerOps() map[string]op {
+	e := s.Engine
+	ops := map[string]op{
 		"ping": take(func(context.Context, struct{}) (any, error) { return struct{}{}, nil }),
 		"state": take(func(ctx context.Context, a struct {
 			Rev int64 `json:"rev"`
@@ -140,9 +222,7 @@ func (s *Server) ownerOps() map[string]op {
 			return s.State(context.WithoutCancel(ctx))
 		}),
 		"check": take(func(ctx context.Context, _ struct{}) (any, error) {
-			s.mu.Lock()
-			s.checked = time.Time{}
-			s.mu.Unlock()
+			s.forget()
 			return s.look(ctx), nil
 		}),
 		"say": take(func(_ context.Context, a struct {
@@ -151,51 +231,35 @@ func (s *Server) ownerOps() map[string]op {
 		}) (any, error) {
 			return done(e.Say(a.Fleet, a.Text))
 		}),
-		"decide": take(func(ctx context.Context, a struct {
-			ID      int64  `json:"id"`
-			Approve bool   `json:"approve"`
-			Answer  string `json:"answer"`
-		}) (any, error) {
-			return done(e.Decide(ctx, a.ID, a.Approve, a.Answer))
-		}),
 		"fleet.new": take(func(_ context.Context, a struct{ Name, Goal, Language string }) (any, error) {
-			return e.NewFleet(a.Name, a.Goal, a.Language)
+			return e.NewFleet(a.Name, a.Goal, a.Language, s.Providers())
 		}),
-		"fleet.set":   take(func(_ context.Context, f store.Fleet) (any, error) { return done(s.setFleet(f)) }),
+		"fleet.set": take(func(_ context.Context, a store.Fleet) (any, error) {
+			f, err := store.Get[store.Fleet](e.Store, a.ID)
+			if err != nil {
+				return nil, err
+			}
+			f.Name, f.Goal, f.Language, f.Paused = a.Name, a.Goal, a.Language, a.Paused
+			return done(e.SetFleet(f))
+		}),
 		"project.set": take(func(_ context.Context, p store.Project) (any, error) { return done(e.SetProject(p)) }),
 		"project.new": take(func(ctx context.Context, a struct {
-			Fleet int64
-			Name  string
-			Goal  string
-			Repos []string
+			Fleet   int64
+			Name    string
+			Goal    string
+			Connect []engine.Target
 		}) (any, error) {
-			return e.NewProject(ctx, a.Fleet, a.Name, a.Goal, a.Repos)
+			return e.NewProject(ctx, a.Fleet, a.Name, a.Goal, a.Connect)
+		}),
+		"project.connect": take(func(ctx context.Context, a struct {
+			Project int64
+			engine.Target
+		}) (any, error) {
+			return done(e.Connect(ctx, a.Project, a.Target))
 		}),
 		"project.remove": take(func(ctx context.Context, a id) (any, error) { return done(e.RemoveProject(ctx, a.ID)) }),
-		"repo.add": take(func(ctx context.Context, a struct {
-			Project int64
-			Slug    string
-		}) (any, error) {
-			return done(e.AddRepo(ctx, a.Project, a.Slug))
-		}),
-		"task.done": take(func(ctx context.Context, a id) (any, error) { return done(e.Done(ctx, a.ID)) }),
-		"task.retry": take(func(ctx context.Context, a id) (any, error) {
-			f, err := s.fleetOf(a.ID)
-			if err != nil {
-				return nil, err
-			}
-			return done(e.Retry(ctx, f, a.ID))
-		}),
-		"task.cancel": take(func(ctx context.Context, a id) (any, error) {
-			f, err := s.fleetOf(a.ID)
-			if err != nil {
-				return nil, err
-			}
-			return done(e.Cancel(ctx, f, a.ID, "cancelled by its owner"))
-		}),
-		"tactics.revert": take(func(_ context.Context, a id) (any, error) { return done(e.Revert(a.ID)) }),
-		"record.remove": take(func(_ context.Context, a id) (any, error) {
-			return done(e.Store.Exec("DELETE FROM records WHERE id = ?", a.ID))
+		"revert": take(func(_ context.Context, a struct{ Fleet, ID, Rev int64 }) (any, error) {
+			return done(e.RevertObject(a.Fleet, a.ID, a.Rev, store.Actor{Name: "owner"}, ""))
 		}),
 		"share.set": take(func(_ context.Context, a struct {
 			Fleet    int64
@@ -217,31 +281,21 @@ func (s *Server) ownerOps() map[string]op {
 			if err := e.Store.SetSetting("runtime", a.Name); err != nil {
 				return nil, err
 			}
-			s.mu.Lock()
-			s.checked = time.Time{}
-			s.mu.Unlock()
+			s.forget()
 			return s.look(ctx), nil
 		}),
 	}
+	for name, fn := range s.toolOps(s.asOwner) {
+		ops[name] = fn
+	}
+	return ops
 }
 
-// setFleet keeps what the app does not know, such as the token.
-func (s *Server) setFleet(next store.Fleet) error {
-	f, err := store.Get[store.Fleet](s.Engine.Store, next.ID)
-	if err != nil {
-		return err
-	}
-	f.Name, f.Goal, f.Language, f.Paused = next.Name, next.Goal, next.Language, next.Paused
-	return s.Engine.SetFleet(f)
-}
-
-func (s *Server) fleetOf(task int64) (int64, error) {
-	t, err := store.Get[store.Task](s.Engine.Store, task)
-	if err != nil {
-		return 0, err
-	}
-	p, err := store.Get[store.Project](s.Engine.Store, t.ProjectID)
-	return p.FleetID, err
+// forget has the next look at this machine be a new one.
+func (s *Server) forget() {
+	s.mu.Lock()
+	s.checked = time.Time{}
+	s.mu.Unlock()
 }
 
 func (s *Server) look(ctx context.Context) []Check {
@@ -285,74 +339,138 @@ func (s *Server) State(ctx context.Context) (State, error) {
 }
 
 // Fleet gathers a fleet with what is in it.
-func (s *Server) Fleet(f store.Fleet) (Fleet, error) {
+func (s *Server) Fleet(f store.Fleet) (out Fleet, err error) {
 	db := s.Engine.Store
-	out := Fleet{Fleet: f}
-	c, err := store.One[store.Session](db, "WHERE fleet_id = ? AND kind = ? ORDER BY id DESC", f.ID, store.Captain)
+	out.Fleet = f
+	chat, err := store.One[store.Session](db, "WHERE fleet_id = ? AND kind = 'chat' ORDER BY id DESC", f.ID)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return out, err
 	}
-	out.Busy, out.Link = c.Status == store.SessionRunning, c.Link
+	out.Busy, out.Link = chat.Status == store.SessionRunning, chat.Link
+	office, err := store.One[store.Session](db, "WHERE fleet_id = ? AND kind = 'office' AND status = 'running'", f.ID)
+	if err == nil {
+		out.Office = &office
+	} else if !errors.Is(err, store.ErrNotFound) {
+		return out, err
+	}
 	if out.Messages, err = store.Find[store.Message](db, "WHERE id IN (SELECT id FROM messages WHERE fleet_id = ? ORDER BY id DESC LIMIT 200) ORDER BY id", f.ID); err != nil {
 		return out, err
 	}
-	if out.Changes, err = store.Find[store.Change](db, "WHERE fleet_id = ? ORDER BY id DESC LIMIT 20", f.ID); err != nil {
+	if out.Settings, err = s.Engine.Settings(f.ID); err != nil {
 		return out, err
 	}
 	if out.Allotments, err = store.Find[store.Allotment](db, "WHERE fleet_id = ? ORDER BY provider", f.ID); err != nil {
+		return out, err
+	}
+	if out.Models, err = s.Engine.Records(f.ID); err != nil {
 		return out, err
 	}
 	projects, err := store.Find[store.Project](db, "WHERE fleet_id = ? ORDER BY id", f.ID)
 	if err != nil {
 		return out, err
 	}
+	names := map[int64]string{}
 	for _, p := range projects {
-		x, err := s.project(p)
+		names[p.ID] = p.Name
+		cs, err := store.Find[store.Connection](db, "WHERE project_id = ? ORDER BY id", p.ID)
 		if err != nil {
 			return out, err
 		}
-		out.Projects = append(out.Projects, x)
+		out.Projects = append(out.Projects, Project{Project: p, Connections: cs})
 	}
-	return out, nil
+	if err := s.work(&out, names); err != nil {
+		return out, err
+	}
+	return out, s.book(&out, names)
 }
 
-func (s *Server) project(p store.Project) (Project, error) {
+// work gathers the mail and the jobs.
+func (s *Server) work(out *Fleet, names map[int64]string) error {
 	db := s.Engine.Store
-	out := Project{Project: p}
-	var err error
-	if out.Repos, err = store.Find[store.Repo](db, "WHERE project_id = ? ORDER BY id", p.ID); err != nil {
-		return out, err
-	}
-	slugs := map[int64]string{}
-	for _, r := range out.Repos {
-		slugs[r.ID] = r.Slug
-	}
-	tasks, err := store.Find[store.Task](db, `WHERE project_id = ? AND (status NOT IN ('done', 'cancelled')
-		OR id IN (SELECT id FROM tasks WHERE project_id = ? AND status IN ('done', 'cancelled') ORDER BY updated DESC LIMIT 30))
-		ORDER BY status IN ('done', 'cancelled'), CASE WHEN status IN ('done', 'cancelled') THEN updated END DESC, priority DESC, id`, p.ID, p.ID)
+	ms, err := store.Find[store.Mail](db, `WHERE fleet_id = ? AND (state = 'open' OR id IN (SELECT id FROM mail WHERE fleet_id = ? AND state = 'done' ORDER BY updated DESC LIMIT 50))
+		ORDER BY state = 'done', urgent DESC, CASE state WHEN 'done' THEN updated END DESC, id`, out.ID, out.ID)
 	if err != nil {
-		return out, err
+		return err
 	}
-	for _, t := range tasks {
-		ss, err := store.Find[store.Session](db, "WHERE task_id = ? ORDER BY id", t.ID)
+	for _, m := range ms {
+		x := Mail{Mail: m, Project: names[m.ProjectID]}
+		if m.ObjectID != nil {
+			o, err := store.Get[store.Object](db, *m.ObjectID)
+			if err != nil {
+				return err
+			}
+			x.URL = o.Text("url")
+		}
+		out.Mail = append(out.Mail, x)
+	}
+	jobs, err := store.Find[store.Job](db, `WHERE project_id IN (SELECT id FROM projects WHERE fleet_id = ?) AND (status NOT IN ('done', 'cancelled')
+		OR id IN (SELECT id FROM jobs WHERE status IN ('done', 'cancelled') AND project_id IN (SELECT id FROM projects WHERE fleet_id = ?) ORDER BY updated DESC LIMIT 60))
+		ORDER BY CASE status WHEN 'stuck' THEN 0 WHEN 'running' THEN 1 WHEN 'waiting' THEN 2 WHEN 'queued' THEN 3 ELSE 4 END, CASE WHEN status IN ('done', 'cancelled') THEN updated END DESC, place, id`, out.ID, out.ID)
+	if err != nil {
+		return err
+	}
+	for _, j := range jobs {
+		ss, err := store.Find[store.Session](db, "WHERE job_id = ? ORDER BY id", j.ID)
 		if err != nil {
-			return out, err
+			return err
 		}
-		out.Tasks = append(out.Tasks, Task{Task: t, Repo: slugs[t.RepoID], Sessions: ss})
+		out.Jobs = append(out.Jobs, Job{Job: j, Project: names[j.ProjectID], Sessions: ss})
 	}
-	if out.Approvals, err = store.Find[store.Approval](db, "WHERE project_id = ? AND status = 'pending' ORDER BY id", p.ID); err != nil {
-		return out, err
+	return nil
+}
+
+// book gathers how the fleet works: the handbook, the toolbox, what was
+// decided and learned, and how that changed.
+func (s *Server) book(out *Fleet, names map[int64]string) error {
+	db := s.Engine.Store
+	kept := func(typ string) ([]store.Object, error) {
+		return store.Find[store.Object](db, "WHERE fleet_id = ? AND type = ? AND json_extract(data, '$.status') = 'active' ORDER BY project_id, id DESC", out.ID, typ)
 	}
-	if out.Records, err = store.Find[store.Record](db, "WHERE project_id = ? ORDER BY id DESC LIMIT 100", p.ID); err != nil {
-		return out, err
+	pages, err := kept("core/handbook")
+	if err != nil {
+		return err
 	}
-	events, err := store.Find[store.Event](db, "WHERE project_id = ? AND status <> 'handled'", p.ID)
-	for _, ev := range events {
-		if ev.Status == store.EventReading {
-			out.Watching = true
-		} else {
-			out.Unread++
+	for _, p := range pages {
+		text, err := db.Blob(p.Text("text"))
+		if err != nil {
+			return err
+		}
+		out.Handbook = append(out.Handbook, Page{Object: p, Project: names[p.ProjectID], Text: text})
+	}
+	if out.Decisions, err = kept("core/decision"); err != nil {
+		return err
+	}
+	if out.Lessons, err = kept("core/lesson"); err != nil {
+		return err
+	}
+	box, err := db.Object(store.Scope{Fleet: out.ID}, "core/toolbox", "toolbox")
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return err
+	}
+	if list, ok := box.Data["commands"].([]any); ok {
+		for _, c := range list {
+			out.Commands = append(out.Commands, fmt.Sprint(c))
 		}
 	}
-	return out, err
+	es, err := store.Find[store.Entry](db, "WHERE actor <> 'midwatch' AND object_id IN (SELECT id FROM objects WHERE fleet_id = ? AND type IN ('core/handbook', 'core/settings', 'core/toolbox')) ORDER BY id DESC LIMIT 30", out.ID)
+	if err != nil {
+		return err
+	}
+	for _, x := range es {
+		o, err := store.Get[store.Object](db, x.ObjectID)
+		if err != nil {
+			return err
+		}
+		// What it changed can be long, and is not shown.
+		x.Patch = nil
+		if o.Type == "core/settings" {
+			full, err := store.Get[store.Entry](db, x.ID)
+			if err != nil {
+				return err
+			}
+			x.Patch = full.Patch
+		}
+		out.Changes = append(out.Changes, Change{Entry: x, Type: o.Type, Key: o.Key, Now: o.Rev})
+	}
+	return nil
 }

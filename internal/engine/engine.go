@@ -1,7 +1,7 @@
-// Package engine is what keeps a fleet working: it reads what sources report,
-// opens the sessions that judge, build, review and verify, and carries each
-// task from its brief to seen working. Programs decide here what programs can
-// decide; agents are asked only for judgment.
+// Package engine keeps a fleet working. It schedules sessions and keeps what
+// they must not forget: it brings the captain its mail, wakes it when there is
+// something to decide, fills free seats from the queue the captain made, and
+// remembers. What to do, and how, is decided by the agents.
 package engine
 
 import (
@@ -12,7 +12,6 @@ import (
 	"fmt"
 	"log/slog"
 	"runtime/debug"
-	"slices"
 	"sync"
 	"time"
 
@@ -22,58 +21,85 @@ import (
 	"github.com/saltbo/midwatch/internal/store"
 )
 
-// Forge is a plugin that watches repositories and acts on them.
-type Forge interface {
-	Poll(ctx context.Context, repo, trunk, cursor string) (plugin.Polled, error)
-	Do(ctx context.Context, action string, args, into any) error
-}
-
 // Engine runs every fleet of this machine.
 type Engine struct {
 	Store    *store.Store
 	Home     home.Dir
-	Forge    Forge
+	Plugins  map[string]*plugin.Plugin
 	Runtimes map[string]runtime.Runtime
 	Git      Git
+	// Ask puts a question to a model that has no tools, for the secretary.
+	Ask func(ctx context.Context, m store.Model, prompt string) (string, error)
 	// ReadQuota reads a provider's account.
 	ReadQuota func(ctx context.Context, provider string) (store.Account, error)
 	// UseCard spends a reset the user was granted, once for a key.
 	UseCard func(ctx context.Context, provider, key string) error
-	// Self is the midwatch program, which captains call.
+	// Self is the midwatch program, which agents call as mw.
 	Self string
 	Log  *slog.Logger
 
-	mu    sync.Mutex
-	busy  map[string]bool
-	wg    sync.WaitGroup
-	sends sync.Mutex // one dispatch at a time counts what runs
+	mu   sync.Mutex
+	busy map[string]bool
+	wg   sync.WaitGroup
 }
 
 const (
-	tickEvery   = 3 * time.Second
-	quotaEvery  = 5 * time.Minute
-	maxRetries  = 2
-	limitWait   = 20 * time.Minute
-	triageBatch = 8
+	quotaEvery = 5 * time.Minute
+	maxRetries = 2
+	limitWait  = 20 * time.Minute
 )
 
 // Tests shorten these.
 var (
-	pullEvery   = 45 * time.Second
-	eventSettle = 20 * time.Second
+	tickEvery = 2 * time.Second
+	settle    = 20 * time.Second // how long a burst of mail is waited out
 )
 
-// Run works until ctx ends.
-func (e *Engine) Run(ctx context.Context) error {
+// Declare makes known what may be kept: the types of the core, of the plugins,
+// and of each fleet's toolbox.
+func (e *Engine) Declare() error {
+	for name, t := range coreTypes {
+		if err := e.Store.Declare("core/"+name, t); err != nil {
+			return err
+		}
+	}
+	for _, p := range e.Plugins {
+		for name, t := range p.Types {
+			if err := e.Store.Declare(p.Name+"/"+name, t); err != nil {
+				return err
+			}
+		}
+	}
 	fleets, err := store.Find[store.Fleet](e.Store, "")
 	if err != nil {
 		return err
 	}
-	for _, f := range fleets { // a new version may tell its captains more
-		if _, err := e.quarters(f); err != nil {
+	for _, f := range fleets {
+		if err := e.declareOwn(f.ID); err != nil {
+			e.Log.Error("the types of a toolbox", "fleet", f.Name, "err", err)
+		}
+	}
+	return nil
+}
+
+// Recover gives up the sessions that were being started when the core stopped:
+// nobody knows whether their runtime has them. It is for a core that knows to be
+// the only one.
+func (e *Engine) Recover() error {
+	ss, err := store.Find[store.Session](e.Store, "WHERE status = ? AND ref = ''", store.SessionRunning)
+	if err != nil {
+		return err
+	}
+	for _, s := range ss {
+		if err := e.unopened(s, errors.New("Midwatch stopped while it was starting")); err != nil {
 			return err
 		}
 	}
+	return nil
+}
+
+// Run works until ctx ends.
+func (e *Engine) Run(ctx context.Context) error {
 	t := time.NewTicker(tickEvery)
 	defer t.Stop()
 	for {
@@ -98,37 +124,45 @@ func (e *Engine) Tick(ctx context.Context) error {
 		return err
 	}
 	for _, f := range fleets {
-		e.step(ctx, fmt.Sprintf("fleet/%d", f.ID), func(ctx context.Context) error { return e.stepCaptain(ctx, f.ID) })
+		e.step(ctx, fmt.Sprintf("chat/%d", f.ID), func(ctx context.Context) error { return e.stepChat(ctx, f.ID) })
 		if f.Paused {
 			continue
 		}
-		projects, err := store.Find[store.Project](e.Store, "WHERE fleet_id = ? AND paused = 0", f.ID)
+		set, err := e.settings(f.ID)
 		if err != nil {
 			return err
 		}
-		for _, p := range projects {
-			repos, err := store.Find[store.Repo](e.Store, "WHERE project_id = ?", p.ID)
-			if err != nil {
-				return err
-			}
-			for _, r := range repos {
-				e.step(ctx, fmt.Sprintf("repo/%d", r.ID), func(ctx context.Context) error { return e.stepRepo(ctx, r.ID) })
-			}
-			e.step(ctx, fmt.Sprintf("project/%d", p.ID), func(ctx context.Context) error { return e.stepTriage(ctx, p.ID) })
-			tasks, err := store.Find[store.Task](e.Store, "WHERE project_id = ? AND status NOT IN (?, ?, ?, ?)", p.ID, store.TaskDone, store.TaskCancelled, store.TaskQueued, store.TaskBlocked)
-			if err != nil {
-				return err
-			}
-			for _, t := range tasks {
-				e.step(ctx, taskKey(t.ID), func(ctx context.Context) error { return e.stepTask(ctx, t.ID) })
+		conns, err := store.Find[store.Connection](e.Store, "WHERE project_id IN (SELECT id FROM projects WHERE fleet_id = ? AND paused = 0)", f.ID)
+		if err != nil {
+			return err
+		}
+		for _, c := range conns {
+			if store.Since(c.Polled) >= time.Duration(set.Poll)*time.Minute {
+				e.step(ctx, fmt.Sprintf("connection/%d", c.ID), func(ctx context.Context) error { return e.poll(ctx, f.ID, c.ID) })
 			}
 		}
+		wakes, err := store.Find[store.Wake](e.Store, "WHERE fleet_id = ? AND due = 0 AND done = 0", f.ID)
+		if err != nil {
+			return err
+		}
+		for _, w := range wakes {
+			if w.Command != "" || w.At <= store.Now() {
+				e.step(ctx, fmt.Sprintf("wake/%d", w.ID), func(ctx context.Context) error { return e.wait(ctx, w.ID) })
+			}
+		}
+		crew, err := store.Find[store.Session](e.Store, "WHERE fleet_id = ? AND kind = ? AND status IN (?, ?)", f.ID, store.Crew, store.SessionRunning, store.SessionIdle)
+		if err != nil {
+			return err
+		}
+		for _, s := range crew {
+			e.step(ctx, fmt.Sprintf("crew/%d", s.ID), func(ctx context.Context) error { return e.stepCrew(ctx, s.ID) })
+		}
+		e.step(ctx, fmt.Sprintf("secretary/%d", f.ID), func(ctx context.Context) error { return e.stepSecretary(ctx, f.ID) })
+		e.step(ctx, fmt.Sprintf("office/%d", f.ID), func(ctx context.Context) error { return e.stepOffice(ctx, f.ID) })
 		e.step(ctx, fmt.Sprintf("dispatch/%d", f.ID), func(ctx context.Context) error { return e.dispatch(ctx, f.ID) })
 	}
 	return nil
 }
-
-func taskKey(id int64) string { return fmt.Sprintf("task/%d", id) }
 
 // step runs fn unless a step of the same key still runs.
 func (e *Engine) step(ctx context.Context, key string, fn func(context.Context) error) {
@@ -169,7 +203,7 @@ func (e *Engine) release(key string) {
 	e.mu.Unlock()
 }
 
-// hold runs fn while no step of key does, for what a person or a captain asks.
+// hold runs fn while no step of key does.
 func (e *Engine) hold(ctx context.Context, key string, fn func() error) error {
 	for !e.claim(key) {
 		select {
@@ -187,10 +221,7 @@ func (e *Engine) Wait() { e.wg.Wait() }
 
 // Runtime is the runtime new sessions start in.
 func (e *Engine) Runtime() (runtime.Runtime, error) {
-	name := e.Store.Setting("runtime")
-	if name == "" {
-		name = "t3"
-	}
+	name := or(e.Store.Setting("runtime"), "t3")
 	r, ok := e.Runtimes[name]
 	if !ok {
 		return nil, fmt.Errorf("no runtime called %q", name)
@@ -198,41 +229,44 @@ func (e *Engine) Runtime() (runtime.Runtime, error) {
 	return r, nil
 }
 
-// models are what each kind of session runs on, unless a setting says otherwise.
-var models = map[string]map[string]store.Model{
-	"claude": {
-		"":            {Provider: "claude", Model: "claude-opus-5-6", Effort: "high"},
-		store.Captain: {Provider: "claude", Model: "claude-opus-5-6", Effort: "medium"},
-		store.Triage:  {Provider: "claude", Model: "claude-opus-5-6", Effort: "medium"},
-		store.Verify:  {Provider: "claude", Model: "claude-sonnet-5-6", Effort: "medium"},
-	},
-	"codex": {"": {Provider: "codex", Model: "gpt-6.2-sol", Effort: "high"}},
-}
-
-func (e *Engine) model(provider, kind string) store.Model {
-	m, ok := models[provider][kind]
-	if !ok {
-		m = models[provider][""]
-	}
-	if v := e.Store.Setting("model." + provider); v != "" {
-		m.Model = v
-	}
-	return m
-}
-
-// open starts a session and records it.
-func (e *Engine) open(ctx context.Context, s store.Session, spec runtime.Spec) (store.Session, error) {
+// open starts a session. It is recorded first, because its prompt names the
+// tool that speaks for it.
+func (e *Engine) open(ctx context.Context, s store.Session, m store.Model, spec func(s store.Session) (runtime.Spec, error)) (store.Session, error) {
 	r, err := e.Runtime()
 	if err != nil {
 		return s, err
 	}
-	ref, err := r.Start(ctx, spec)
-	if err != nil {
+	s.Runtime, s.Model, s.Token, s.Status, s.Started = r.Name(), m.String(), token(), store.SessionRunning, store.Now()
+	if err := store.Insert(e.Store, &s); err != nil {
 		return s, err
 	}
-	s.Runtime, s.Provider, s.Model, s.Ref = r.Name(), spec.Model.Provider, spec.Model.Model, ref
-	s.Status, s.Started = store.SessionRunning, store.Now()
-	return s, store.Insert(e.Store, &s)
+	what, err := spec(s)
+	if err == nil {
+		what.Model = m
+		s.Ref, err = r.Start(ctx, what)
+	}
+	if err != nil {
+		s.Status, s.Ended, s.Error = store.SessionFailed, store.Now(), err.Error()
+		return s, errors.Join(err, store.Update(e.Store, &s, "status", "ended", "error"))
+	}
+	return s, store.Update(e.Store, &s, "ref")
+}
+
+// tired reports whether a session of a kind could not be started a moment ago,
+// so that it is not tried without pause.
+func (e *Engine) tired(ctx context.Context, fleet int64, kind string) (bool, error) {
+	r, err := e.Runtime()
+	if err != nil {
+		return true, err
+	}
+	if err := r.Check(ctx); err != nil {
+		return true, err
+	}
+	s, err := store.One[store.Session](e.Store, "WHERE fleet_id = ? AND kind = ? ORDER BY id DESC", fleet, kind)
+	if errors.Is(err, store.ErrNotFound) {
+		return false, nil
+	}
+	return s.Status == store.SessionFailed && s.Ref == "" && store.Since(s.Ended) < time.Minute, err
 }
 
 func (e *Engine) runtimeOf(s store.Session) (runtime.Runtime, error) {
@@ -253,104 +287,135 @@ func (e *Engine) send(ctx context.Context, s *store.Session, prompt string) erro
 	if err != nil {
 		return err
 	}
-	s.Ref, s.Status, s.Error, s.Ended = ref, store.SessionRunning, "", ""
-	return store.Update(e.Store, s)
+	s.Ref, s.Status, s.Ended = ref, store.SessionRunning, ""
+	return store.Update(e.Store, s, "ref", "status", "ended")
 }
 
 // errGaveUp is returned when a session failed for good.
 var errGaveUp = errors.New("the session failed")
 
-// look reads how a session stands. It returns ok once the turn ended with an
-// answer that check accepts, sends the session on when it stumbled, and
-// returns errGaveUp when it stumbled too often.
-func (e *Engine) look(ctx context.Context, s *store.Session, check func(reply string) error) (st runtime.State, ok bool, err error) {
+// look reads how a session stands. It returns true once its turn is over,
+// sends the session on when it stumbled, and returns errGaveUp when it
+// stumbled too often.
+func (e *Engine) look(ctx context.Context, s *store.Session) (reply string, over bool, err error) {
 	r, err := e.runtimeOf(*s)
 	if err != nil {
-		return st, false, err
+		return "", false, err
 	}
-	if st, err = r.State(ctx, s.Ref); err != nil {
-		return st, false, err
+	st, err := r.State(ctx, s.Ref)
+	if err != nil {
+		return "", false, err
 	}
-	if st.Link != s.Link {
-		s.Link = st.Link
-		if err := store.Update(e.Store, s, "link"); err != nil {
-			return st, false, err
+	if st.Link != s.Link || st.Workdir != s.Workdir {
+		s.Link, s.Workdir = st.Link, st.Workdir
+		if err := store.Update(e.Store, s, "link", "workdir"); err != nil {
+			return "", false, err
 		}
 	}
-	var say string
 	switch st.Status {
 	case runtime.Idle:
-		if err := check(st.Reply); err == nil {
-			s.Status, s.Error, s.Retries, s.Ended = store.SessionIdle, "", 0, store.Now()
-			return st, true, store.Update(e.Store, s)
-		} else {
-			s.Error = err.Error()
-			say = "Midwatch could not use your last reply: " + err.Error() + ". Reply again, ending with the JSON object you were asked for."
+		s.Status, s.Error, s.Ended = store.SessionIdle, "", store.Now()
+		return st.Reply, true, store.Update(e.Store, s, "status", "error", "ended")
+	case runtime.NeedsInput:
+		if s.Kind == store.Chat { // its owner is there, and can answer where it asks
+			return "", false, nil
 		}
+		return "", false, r.Stop(ctx, s.Ref) // and it goes on below as a turn cut short
 	case runtime.Failed:
-		// A limit passes by itself, so it is waited out and not counted.
-		if limited(st.Error) {
-			if s.Error != st.Error {
-				s.Error, s.Ended = st.Error, store.Now()
-				return st, false, store.Update(e.Store, s)
-			}
-			if store.Since(s.Ended) < limitWait {
-				return st, false, nil
-			}
-			s.Retries--
-		}
-		s.Error = st.Error
-		say = "The last turn ended early. Continue where it stopped, and finish as you were asked."
 	default:
-		return st, false, nil
+		return "", false, nil
 	}
+	// A limit passes by itself, so it is waited out and not counted.
+	if limited(st.Error) {
+		if s.Error != st.Error {
+			s.Error, s.Ended = st.Error, store.Now()
+			return "", false, store.Update(e.Store, s, "error", "ended")
+		}
+		if store.Since(s.Ended) < limitWait {
+			return "", false, nil
+		}
+		s.Retries--
+	}
+	s.Error = st.Error
 	if s.Retries >= maxRetries {
 		s.Status, s.Ended = store.SessionFailed, store.Now()
-		return st, false, errors.Join(fmt.Errorf("%w: %s", errGaveUp, s.Error), store.Update(e.Store, s))
+		return "", false, errors.Join(fmt.Errorf("%w: %s", errGaveUp, s.Error), store.Update(e.Store, s, "status", "ended", "error"))
 	}
 	s.Retries++
-	why := s.Error
-	if err := e.send(ctx, s, say); err != nil {
-		return st, false, err
+	if err := store.Update(e.Store, s, "retries", "error"); err != nil {
+		return "", false, err
 	}
-	s.Error = why
-	return st, false, store.Update(e.Store, s, "error")
+	return "", false, e.send(ctx, s, mark+"The last turn ended early. Go on from where it stopped. Nobody sits at this session, so a question to the user in it is never answered.")
 }
 
-// context is what every session of a project is given.
-type projectContext struct {
-	fleet   store.Fleet
-	project store.Project
-	repos   []store.Repo
-	records []store.Record
-}
+// mark begins what Midwatch itself says in a session.
+const mark = "[Midwatch] "
 
-func (e *Engine) context(projectID int64) (c projectContext, err error) {
-	if c.project, err = store.Get[store.Project](e.Store, projectID); err != nil {
-		return c, err
+// transcribe keeps what was said in a session, whatever its runtime forgets.
+func (e *Engine) transcribe(ctx context.Context, s store.Session) ([]runtime.Message, error) {
+	r, err := e.runtimeOf(s)
+	if err != nil {
+		return nil, err
 	}
-	if c.fleet, err = store.Get[store.Fleet](e.Store, c.project.FleetID); err != nil {
-		return c, err
+	said, err := r.Messages(ctx, s.Ref, 200)
+	if err != nil {
+		return nil, err
 	}
-	if c.repos, err = store.Find[store.Repo](e.Store, "WHERE project_id = ? ORDER BY id", projectID); err != nil {
-		return c, err
-	}
-	c.records, err = store.Find[store.Record](e.Store, "WHERE project_id = ? ORDER BY id DESC LIMIT 60", projectID)
-	slices.Reverse(c.records)
-	return c, err
-}
-
-func (e *Engine) record(projectID, taskID int64, kind, text string) error {
-	if text == "" {
+	return said, e.Store.Tx(func(tx *store.Store) error {
+		for _, m := range said {
+			role := "agent"
+			if m.User {
+				role = "prompt"
+			}
+			if err := tx.Exec(`INSERT INTO lines (session_id, ext, role, text, at) VALUES (?, ?, ?, ?, ?) ON CONFLICT (session_id, ext) DO UPDATE SET text = excluded.text WHERE text <> excluded.text`,
+				s.ID, m.ID, role, m.Text, store.Now()); err != nil {
+				return err
+			}
+		}
 		return nil
+	})
+}
+
+// notify leaves news for the sessions that run, which hear of it with the
+// next answer of their tool, or when their turn ends.
+func (e *Engine) notify(tx *store.Store, text, where string, args ...any) error {
+	ss, err := store.Find[store.Session](tx, "WHERE status IN ('running', 'idle') AND "+where, args...)
+	if err != nil {
+		return err
 	}
-	return store.Insert(e.Store, &store.Record{ProjectID: projectID, TaskID: taskID, Kind: kind, Text: text, Created: store.Now()})
+	for _, s := range ss {
+		if err := store.Insert(tx, &store.Notice{SessionID: s.ID, Text: text}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// notices takes the news a session has not heard.
+func (e *Engine) notices(session int64) ([]string, error) {
+	ns, err := store.Find[store.Notice](e.Store, "WHERE session_id = ? AND given = 0 ORDER BY id", session)
+	if err != nil || len(ns) == 0 {
+		return nil, err
+	}
+	out := make([]string, len(ns))
+	for i, n := range ns {
+		out[i] = n.Text
+	}
+	return out, e.Store.Exec("UPDATE notices SET given = 1 WHERE session_id = ? AND id <= ?", session, ns[len(ns)-1].ID)
 }
 
 func token() string {
 	var b [24]byte
 	_, _ = rand.Read(b[:])
 	return hex.EncodeToString(b[:])
+}
+
+func or[T comparable](a, b T) T {
+	var zero T
+	if a == zero {
+		return b
+	}
+	return a
 }
 
 // say picks a text for the owner of a fleet, in the language they chose.

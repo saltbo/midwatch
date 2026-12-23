@@ -15,6 +15,8 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
+
+	"github.com/saltbo/midwatch/internal/store"
 )
 
 // T3 runs agents as threads of a T3 Code server on this machine, through its
@@ -24,10 +26,16 @@ type T3 struct {
 	Home string // T3's data directory; empty for the user's own
 }
 
-// t3Providers are T3's names of the providers.
-var t3Providers = map[string]struct{ id, effort string }{
-	"claude": {"claudeAgent", "effort"},
-	"codex":  {"codex", "reasoningEffort"},
+// t3Efforts are T3's names of the option that says how hard a provider thinks.
+var t3Efforts = map[string]string{"claudeAgent": "effort", "codex": "reasoningEffort", "pi": "thinking"}
+
+// t3Provider is T3's name of a provider. Whatever is set up in T3 can be used
+// under the name it has there.
+func t3Provider(p string) string {
+	if p == "claude" {
+		return "claudeAgent"
+	}
+	return p
 }
 
 // t3Protocol is the version of T3's own protocol that Stop speaks. A server
@@ -57,8 +65,63 @@ type t3Thread struct {
 // Name implements Runtime.
 func (*T3) Name() string { return "t3" }
 
-// Providers implements Runtime.
-func (*T3) Providers() []string { return []string{"claude", "codex"} }
+// Runs implements Runtime.
+func (t *T3) Runs(provider string) bool {
+	set, err := t.settings()
+	if err != nil || len(set.Providers) == 0 {
+		return provider == "claude" || provider == "codex"
+	}
+	_, ok := set.Providers[t3Provider(provider)]
+	return ok
+}
+
+// Models implements Runtime: those the user marked as favorites in T3.
+func (t *T3) Models() []store.Model {
+	set, err := t.settings()
+	if err != nil {
+		return nil
+	}
+	var out []store.Model
+	for _, f := range set.Favorites {
+		if f.Provider == "claudeAgent" {
+			f.Provider = "claude"
+		}
+		out = append(out, store.Model{Provider: f.Provider, Model: f.Model})
+	}
+	return out
+}
+
+type t3Settings struct {
+	Providers map[string]any `json:"providerInstances"`
+	Favorites []struct {
+		Provider string `json:"provider"`
+		Model    string `json:"model"`
+	} `json:"favorites"`
+}
+
+func (t *T3) settings() (set t3Settings, err error) {
+	dir, err := t.userdata()
+	if err != nil {
+		return set, err
+	}
+	b, err := os.ReadFile(filepath.Join(dir, "settings.json"))
+	if err != nil {
+		return set, err
+	}
+	return set, json.Unmarshal(b, &set)
+}
+
+func (t *T3) userdata() (string, error) {
+	home := t.Home
+	if home == "" {
+		h, err := os.UserHomeDir()
+		if err != nil {
+			return "", err
+		}
+		home = filepath.Join(h, ".t3")
+	}
+	return filepath.Join(home, "userdata"), nil
+}
 
 func (t *T3) run(ctx context.Context, stdin string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
@@ -102,16 +165,24 @@ func (t *T3) Check(ctx context.Context) error {
 
 // Start implements Runtime.
 func (t *T3) Start(ctx context.Context, spec Spec) (string, error) {
-	p, ok := t3Providers[spec.Model.Provider]
-	if !ok {
-		return "", fmt.Errorf("T3 Code: provider %q is not supported", spec.Model.Provider)
+	if !t.Runs(spec.Model.Provider) {
+		return "", fmt.Errorf("T3 Code has no provider %q", spec.Model.Provider)
 	}
-	if out, err := t.run(ctx, "", "project", "add", spec.Dir); err != nil && !strings.Contains(out+err.Error(), "already") {
+	provider := t3Provider(spec.Model.Provider)
+	add := []string{"project", "add"}
+	if spec.Folder != "" {
+		add = append(add, "--title", spec.Folder)
+	}
+	if out, err := t.run(ctx, "", append(add, spec.Dir)...); err != nil && !strings.Contains(out+err.Error(), "already") {
 		return "", err
 	}
-	args := []string{"thread", "start", "--json", "--title", spec.Title, "--provider", p.id, "--model", spec.Model.Model}
+	args := []string{"thread", "start", "--json", "--title", spec.Title, "--provider", provider, "--model", spec.Model.Model}
 	if spec.Model.Effort != "" {
-		args = append(args, "--option", p.effort+"="+spec.Model.Effort)
+		option := t3Efforts[provider]
+		if option == "" {
+			option = "effort"
+		}
+		args = append(args, "--option", option+"="+spec.Model.Effort)
 	}
 	if spec.Base != "" {
 		args = append(args, "--worktree", spec.Base)
@@ -233,15 +304,11 @@ func (t *T3) Messages(ctx context.Context, ref string, last int) ([]Message, err
 
 // origin finds where the server listens, from the file it keeps while it runs.
 func (t *T3) origin() (string, error) {
-	home := t.Home
-	if home == "" {
-		h, err := os.UserHomeDir()
-		if err != nil {
-			return "", err
-		}
-		home = filepath.Join(h, ".t3")
+	dir, err := t.userdata()
+	if err != nil {
+		return "", err
 	}
-	b, err := os.ReadFile(filepath.Join(home, "userdata", "server-runtime.json"))
+	b, err := os.ReadFile(filepath.Join(dir, "server-runtime.json"))
 	if err != nil {
 		return "", errors.New("T3 Code is not running")
 	}
@@ -328,7 +395,7 @@ func (t *T3) Stop(ctx context.Context, ref string) error {
 }
 
 // Forget implements Runtime. The thread stays readable in T3; only its worktree
-// goes, because T3 keeps one for every thread and a watch starts many a day.
+// goes, because T3 keeps one for every thread and a fleet starts many a day.
 func (t *T3) Forget(ctx context.Context, ref string) error {
 	id, _ := splitRef(ref)
 	th, err := t.show(ctx, id, 1)

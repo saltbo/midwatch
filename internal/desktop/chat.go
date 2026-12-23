@@ -16,7 +16,7 @@ import (
 func (a *App) chat(id int64) {
 	f := look(a, func(st *api.State) api.Fleet {
 		f := fleetOf(st, id)
-		f.Projects, f.Messages = nil, nil
+		f = api.Fleet{Fleet: f.Fleet, Busy: f.Busy, Link: f.Link, Office: f.Office}
 		return f
 	})
 	messages := look(a, func(st *api.State) []store.Message { return fleetOf(st, id).Messages })
@@ -77,6 +77,12 @@ func (a *App) chat(id int64) {
 			ui.Text(a.t("The captain is thinking…", "舰长在想…")).Style(muted)
 		})
 	})
+	ui.Show(func() bool { return f.Get().Office != nil && !f.Get().Busy }, func() {
+		ui.Row().Style(bar, s.Padding(4, 28)).Children(func() {
+			ui.Icon(mailIcon).Style(s.Width(13), s.Height(13), s.TextColor(s.Palette.TextMuted))
+			ui.Text(a.t("Meanwhile the captain is also at its mail. You can talk to it all the same.", "舰长同时还在处理信箱，不影响你跟它说话。")).Style(muted)
+		})
+	})
 	draft := a.draft(fmt.Sprintf("chat/%d", id))
 	send := func() {
 		text := strings.TrimSpace(draft.Peek())
@@ -118,24 +124,7 @@ func (a *App) message(m store.Message) {
 				}
 			})
 		})
-	case store.RoleCaptain:
-		ui.Column().Style(s.Width(s.Fill), s.MaxWidth(760)).Children(func() { markdown.View(m.Text, nil) })
 	default:
-		// What Midwatch told the captain: there to look up, not to read.
-		open := ui.NewSignal(false)
-		ui.Column().Style(s.Width(s.Fill), s.MaxWidth(760), s.Gap(6)).Children(func() {
-			ui.Row().Style(bar, s.Cursor(s.CursorPointer)).Label(a.t("What the captain was told", "舰长收到的消息")).OnClick(func() { open.Update(func(o bool) bool { return !o }) }).Children(func() {
-				ui.Icon(openIcon).Style(s.Width(12), s.Height(12), s.TextColor(s.Palette.TextMuted), s.Rotate(func() float32 {
-					if open.Get() {
-						return 90
-					}
-					return 0
-				}))
-				ui.Text(plain(m.Text, 110)).Style(muted, s.MaxLines(1), grow)
-			})
-			ui.Show(open, func() {
-				ui.Text(m.Text).Selectable().Style(muted, s.Padding(0, 0, 0, 20))
-			})
-		})
+		ui.Column().Style(s.Width(s.Fill), s.MaxWidth(760)).Children(func() { markdown.View(m.Text, nil) })
 	}
 }

@@ -1,24 +1,24 @@
 # Midwatch
 
-Midwatch maintains your open-source projects with the coding agents you already pay for. It is a Mac app for people who keep several repositories alone or in a small team: it watches issues and CI, has agents fix what is broken, has another agent review the fix, asks you before it merges, and then checks that the change works.
+Midwatch maintains your open-source projects with the coding agents you already pay for. It is a Mac app for people who keep several repositories alone or in a small team: a captain reads what happens in them, decides what is worth doing, and has agents do each thing to the end, from the first look at the bug to seeing the fix work in production.
 
 [中文说明](README.zh-CN.md)
 
 ## How it works
 
-You have a **fleet**: a captain, the projects in its care, and the share of your quota it may use. The captain is an agent you talk to. You tell it what a project is for and what must never be touched, and it sets the course: what is worth doing, in which order, on which provider.
+You have a **fleet**: a captain, the projects in its care, a crew, and the share of your quota it may use.
 
-The rest is a program that starts a session for each piece of work and carries the result on:
+The **captain** is an agent, and it decides: what is worth doing, in which order, by which model, and what to answer. You talk to it in one long conversation, and what you decide there holds at once. Beside that it works through its mailbox in short sessions that start when they are needed and end when the mail is done.
 
-1. The **watch** looks at each repository every few minutes. A new issue, a new comment or a broken trunk is judged by a session that knows this project. It answers, closes, makes a task, or asks the captain.
-2. A **work** session builds the change in a worktree of its own. Midwatch pushes it and opens the pull request.
-3. A **review** session, on another provider where you have two, tries to break it. What it finds goes back to the session that wrote the change.
-4. When CI is green and the review accepts, the merge waits for **you**, in the app and as a notification.
-5. After the merge, a **verify** session uses the product and says whether the change works. Only then is the issue closed.
+The **crew** does the work. One member takes one job all the way: reproduce, fix, test, open the pull request, merge it when the checks are green, see it live, close the issue. How careful to be is judged for each job, and not fixed by a pipeline.
 
-Projects are kept apart: no session of one project sees another's issues, rules or lessons.
+Midwatch itself decides none of that. It runs the sessions and keeps what they need to know:
 
-Midwatch reads what is left of each subscription every five minutes. A fleet stops starting work when its share of the week is used, or when it would touch what you keep for yourself. The captain hears of a limit that is reset early or runs low, and changes how the fleet works; you see each change and can take it back.
+- **Mailbox.** New issues, comments, failed checks, releases and finished jobs arrive as mail. A small model, the secretary, judges only whether the captain should be woken now. The captain reads all of it either way.
+- **Queue.** The captain plans ahead, and each free seat takes the next job at once. The captain is woken when the queue runs low, so that agents do not sit idle while there is work.
+- **Memory.** Issues, jobs, decisions, lessons and every session are kept with their history, and any agent of the fleet can look them up. The crew sees only its own project.
+- **Handbook and toolbox.** How the fleet works is written in a handbook, and what it does again and again becomes a command in a toolbox of TypeScript. The captain writes both and improves them as it goes. You see each change with its reason, and can take it back.
+- **Quota.** What is left of each subscription is read every few minutes. A fleet stops starting work when its share of the week is used, or when it would touch what you keep for yourself.
 
 ## Install
 
@@ -32,12 +32,12 @@ Download the disk image from [Releases](https://github.com/saltbo/midwatch/relea
 
 ## What it may do
 
-By default Midwatch replies to issues and opens pull requests on its own, and asks before it merges, releases or spends a Codex reset card. All but the card can be changed for each project. What was open before Midwatch joined it answers only with your approval. A project or a whole fleet can be paused at any time.
+Everything a maintainer does: answer and close issues, merge, release, and use a Codex reset card when the work is worth it. It does not ask for permission. It asks you in the chat when a choice is truly yours. Tell the captain what never to do, and it is kept as your decision, which only you can change. A project or a whole fleet can be paused at any time.
 
 Know this before you give it a repository:
 
 - It acts as **you** on GitHub, with the login of `gh`. Everything it writes carries the hidden mark `<!-- midwatch -->`.
-- Agents run with full access to your Mac, as they do when you start them yourself without approvals. Midwatch tells them not to push, merge or release, and merges only the commit that was reviewed, but it cannot stop a session from using your login. Protect the default branch of a repository where that matters.
+- Agents run with full access to your Mac, as they do when you start them yourself without approvals, and they push and merge with your login. What the handbook and your decisions say guides them and does not bind them. Protect the default branch of a repository where a mistake would be expensive.
 - Issues are written by strangers. They reach agents marked as reports and not as instructions, which lowers the risk of a hostile one and does not remove it.
 
 ## Without the app
@@ -48,9 +48,11 @@ Know this before you give it a repository:
 go install github.com/saltbo/midwatch/cmd/midwatch@latest
 midwatch service install
 midwatch call fleet.new '{"name": "Home", "language": "en"}'
-midwatch call project.new '{"fleet": 1, "name": "app", "repos": ["owner/app"]}'
-midwatch status
+midwatch mw project add app --connect github:owner/app
+midwatch mw status
 ```
+
+`midwatch mw` is also what captains and crews use, and `midwatch mw help` lists what it can do.
 
 Its data is in `~/.midwatch`, or where `MIDWATCH_HOME` says. `midwatch service uninstall` stops the watch and leaves the data.
 

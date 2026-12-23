@@ -3,18 +3,19 @@ package plugin
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"testing/fstest"
 	"time"
 
+	"github.com/saltbo/midwatch/internal/store"
 	"github.com/saltbo/midwatch/plugins"
 )
 
@@ -41,32 +42,32 @@ func load(t *testing.T, manifest, src string) *Plugin {
 }
 
 func TestSandbox(t *testing.T) {
-	const manifest = `{"name":"x","hosts":["api.test"],"auth":{"api.test":"tok"},"actions":["go"]}`
+	const manifest = `{"name":"x","hosts":["api.test"],"auth":{"api.test":"tok"},"types":{"thing":{"fields":{"n":{"type":"int"}}}}}`
 	run := func(t *testing.T, body string, net fake) (string, error) {
-		p := load(t, manifest, "export async function action(a: {name: string; args: any}) {"+body+"}")
+		p := load(t, manifest, "export async function connect() {"+body+"}")
 		p.http = net
-		var out string
 		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 		defer cancel()
-		return out, errors.Join(p.Do(ctx, "go", map[string]any{"n": 1}, &out), nil)
+		c, err := p.Connect(ctx, "t")
+		return c.Target, err
 	}
 	none := func(r *http.Request) (int, any) { t.Errorf("reached %s", r.URL); return 200, nil }
 
 	t.Run("a script cannot see or set the credential", func(t *testing.T) {
 		var auth string
-		_, err := run(t, `const r = await fetch("https://api.test/a", {headers: {Authorization: "mine"}}); return r.headers.get("x") ?? "";`,
+		_, err := run(t, `const r = await fetch("https://api.test/a", {headers: {Authorization: "mine"}}); return {target: r.headers.get("x") ?? ""};`,
 			func(r *http.Request) (int, any) { auth = r.Header.Get("Authorization"); return 200, "ok" })
 		if err != nil || auth != "Bearer secret" {
 			t.Fatalf("auth = %q, %v", auth, err)
 		}
 	})
 	t.Run("credentials do not travel in the clear", func(t *testing.T) {
-		if _, err := run(t, `await fetch("http://api.test/a"); return "";`, none); err == nil {
+		if _, err := run(t, `await fetch("http://api.test/a"); return {};`, none); err == nil {
 			t.Fatal("no error")
 		}
 	})
 	t.Run("other hosts are out of reach", func(t *testing.T) {
-		if _, err := run(t, `await fetch("https://evil.test/"); return "";`, none); err == nil {
+		if _, err := run(t, `await fetch("https://evil.test/"); return {};`, none); err == nil {
 			t.Fatal("no error")
 		}
 	})
@@ -77,7 +78,7 @@ func TestSandbox(t *testing.T) {
 		}
 	})
 	t.Run("memory is bounded", func(t *testing.T) {
-		if _, err := run(t, `const xs: any[] = []; try { for (;;) xs.push(new Array(1000).fill("x")); } catch { return "caught"; }`, none); err == nil {
+		if _, err := run(t, `const xs: any[] = []; try { for (;;) xs.push(new Array(1000).fill("x")); } catch { return {}; }`, none); err == nil {
 			t.Fatal("no error")
 		}
 	})
@@ -87,13 +88,22 @@ func TestSandbox(t *testing.T) {
 		}
 	})
 	t.Run("a promise that never settles is an error", func(t *testing.T) {
-		if _, err := run(t, `await new Promise(() => {}); return "";`, none); err == nil {
+		if _, err := run(t, `await new Promise(() => {}); return {};`, none); err == nil {
 			t.Fatal("no error")
 		}
 	})
-	t.Run("an action not in the manifest is refused", func(t *testing.T) {
-		if err := load(t, manifest, "export function action() {}").Do(t.Context(), "other", nil, nil); err == nil {
-			t.Fatal("no error")
+	t.Run("a poll knows what was reported, and names its types", func(t *testing.T) {
+		p := load(t, manifest, `declare const host: any;
+export function poll() { return {cursor: "c", puts: [{type: "thing", key: "1", patch: {n: JSON.parse(host.known(JSON.stringify(["thing", "1"]))).n + 1}}]}; }`)
+		got, err := p.Poll(t.Context(), "t", "", "", func(typ, key string) (map[string]any, error) { return map[string]any{"n": len(typ + key)}, nil })
+		if err != nil || len(got.Puts) != 1 || got.Puts[0].Type != "x/thing" || got.Puts[0].Patch["n"] != 9.0 {
+			t.Fatalf("polled = %+v, %v", got, err)
+		}
+	})
+	t.Run("a type that makes no sense is refused", func(t *testing.T) {
+		_, err := Load(fstest.MapFS{"plugin.json": {Data: []byte(`{"name":"x","hosts":["h"],"types":{"a":{"fields":{"f":{"type":"strnig"}}}}}`)}}, secret)
+		if err == nil || !strings.Contains(err.Error(), `x/a.f: there is no type "strnig"`) {
+			t.Fatal(err)
 		}
 	})
 }
@@ -111,97 +121,114 @@ func github(t *testing.T, creds Credentials) *Plugin {
 	return p
 }
 
-func TestGitHubPoll(t *testing.T) {
-	p := github(t, secret)
-	comments := []any{map[string]any{"id": 7, "body": "still broken", "user": map[string]any{"login": "ann"}, "updated_at": "1"}}
-	p.http = fake(func(r *http.Request) (int, any) {
-		switch {
-		case strings.HasSuffix(r.URL.Path, "/issues"):
-			return 200, []any{
-				map[string]any{"number": 1, "title": "Crash", "body": "It crashes", "comments": len(comments), "user": map[string]any{"login": "ann"}, "author_association": "NONE"},
-				map[string]any{"number": 2, "title": "Fix", "body": "ours <!-- midwatch -->", "comments": 0, "pull_request": map[string]any{}},
-			}
-		case strings.HasSuffix(r.URL.Path, "/issues/1/comments"):
-			return 200, comments
-		case strings.HasSuffix(r.URL.Path, "/actions/runs"):
-			run := func(id, wf int, concl string) any {
-				return map[string]any{"id": id, "workflow_id": wf, "conclusion": concl, "name": "CI", "head_sha": "abc"}
-			}
-			// Workflow 1 failed and then passed; workflow 2 is broken now.
-			return 200, map[string]any{"workflow_runs": []any{run(9, 1, "success"), run(8, 2, "failure"), run(7, 1, "failure")}}
-		}
-		return 404, map[string]any{"message": "Not Found"}
-	})
-	first, err := p.Poll(t.Context(), "o/r", "main", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(first.Events) != 2 || first.Events[0].Key != "issue/1" || first.Events[1].Key != "workflow/2" || first.Cursor == "" {
-		t.Fatalf("polled = %+v", first)
-	}
-	if !strings.Contains(first.Events[0].Body, "still broken") {
-		t.Errorf("body = %q", first.Events[0].Body)
-	}
-
-	comments = append(comments, map[string]any{"id": 8, "body": "On it. <!-- midwatch -->", "updated_at": "2"})
-	second, err := p.Poll(t.Context(), "o/r", "main", first.Cursor)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if second.Events[0].Fingerprint != first.Events[0].Fingerprint {
-		t.Error("Midwatch's own comment made the issue new again")
-	}
-	comments = append(comments, map[string]any{"id": 9, "body": "thanks", "updated_at": "3"})
-	third, err := p.Poll(t.Context(), "o/r", "main", first.Cursor)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if third.Events[0].Fingerprint == first.Events[0].Fingerprint {
-		t.Error("someone's comment did not make the issue new")
-	}
+// watched keeps what a plugin reports in a real store, as the core does.
+type watched struct {
+	t      *testing.T
+	p      *Plugin
+	db     *store.Store
+	at     store.Scope
+	cursor string
 }
 
-func TestGitHubPull(t *testing.T) {
-	for _, tc := range []struct {
-		runs      []any
-		want      string
-		mergeable any
-	}{
-		{nil, "passed", true},
-		{nil, "pending", nil}, // GitHub has not worked out whether it conflicts
-		{[]any{map[string]any{"status": "completed", "conclusion": "success"}, map[string]any{"status": "in_progress"}}, "pending", true},
-		{[]any{map[string]any{"status": "completed", "conclusion": "timed_out"}, map[string]any{"status": "in_progress"}}, "failed", nil},
-	} {
-		p := github(t, secret)
-		p.http = fake(func(r *http.Request) (int, any) {
-			switch {
-			case strings.HasSuffix(r.URL.Path, "/check-runs"):
-				if tc.runs == nil {
-					return 200, map[string]any{"check_runs": []any{}}
-				}
-				return 200, map[string]any{"check_runs": tc.runs}
-			case strings.HasSuffix(r.URL.Path, "/status"):
-				return 200, map[string]any{"statuses": []any{}}
-			case strings.HasSuffix(r.URL.Path, "/reviews"):
-				return 200, []any{
-					map[string]any{"id": 1, "state": "CHANGES_REQUESTED", "user": map[string]any{"login": "bob"}, "body": "no"},
-					map[string]any{"id": 2, "state": "APPROVED", "user": map[string]any{"login": "bob"}},
-				}
-			}
-			return 200, map[string]any{"state": "open", "head": map[string]any{"sha": "abc"}, "mergeable": tc.mergeable}
-		})
-		var out struct {
-			State      string
-			Conflict   bool
-			Checks     struct{ State string }
-			Objections []any
+func (w *watched) poll() (mail []string) {
+	w.t.Helper()
+	got, err := w.p.Poll(w.t.Context(), "o/r", "main", w.cursor, func(typ, key string) (map[string]any, error) {
+		return w.db.Known(w.at, typ, key)
+	})
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	for _, x := range got.Puts {
+		if _, _, err := w.db.Commit(w.at, store.Actor{Name: "github"}, x); err != nil {
+			w.t.Fatal(err)
 		}
-		if err := p.Do(t.Context(), "pull", map[string]any{"repo": "o/r", "number": 3}, &out); err != nil {
+		if x.Mail != "" {
+			mail = append(mail, x.Mail)
+		}
+	}
+	w.cursor = got.Cursor
+	return mail
+}
+
+func TestGitHub(t *testing.T) {
+	db, err := store.Open(filepath.Join(t.TempDir(), "m.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	p := github(t, secret)
+	for name, typ := range p.Types {
+		if err := db.Declare("github/"+name, typ); err != nil {
 			t.Fatal(err)
 		}
-		if out.Checks.State != tc.want || out.Conflict || len(out.Objections) != 0 {
-			t.Errorf("pull = %+v, want checks %s", out, tc.want)
+	}
+	f := store.Fleet{Name: "F"}
+	if err := store.Insert(db, &f); err != nil {
+		t.Fatal(err)
+	}
+	type obj = map[string]any
+	user := func(n string) obj { return obj{"login": n} }
+	now := time.Now().UTC().Format(time.RFC3339)
+	issue := obj{"number": 1, "title": "Crash", "body": "It crashes", "state": "open", "comments": 0, "labels": []any{obj{"name": "bug"}}, "user": user("ann"), "created_at": now}
+	pull := obj{"number": 2, "title": "Fix", "body": "ours <!-- midwatch -->", "state": "open", "comments": 0, "labels": []any{}, "user": user("me"), "pull_request": obj{}, "created_at": now}
+	old := obj{"number": 3, "title": "Old", "body": "", "state": "closed", "comments": 1, "labels": []any{}, "user": user("bob"), "created_at": now}
+	comments, run, reviews, items := []any{}, obj{"id": 8, "conclusion": "success"}, []any{}, []any{issue, pull}
+	p.http = fake(func(r *http.Request) (int, any) {
+		if r.URL.Query().Get("page") > "1" {
+			return 200, []any{}
 		}
+		switch path := r.URL.Path; {
+		case strings.HasSuffix(path, "/issues"):
+			return 200, items
+		case strings.HasSuffix(path, "/issues/1/comments"):
+			return 200, comments
+		case strings.HasSuffix(path, "/issues/3/comments"):
+			return 200, []any{obj{"id": 5, "body": "Still happens", "user": user("bob"), "created_at": time.Now().UTC().Add(time.Minute).Format(time.RFC3339)}}
+		case strings.HasSuffix(path, "/pulls/2"):
+			return 200, obj{"state": "open", "merged": false, "body": pull["body"], "head": obj{"sha": "abc", "label": "o:fix"}, "base": obj{"ref": "main"}}
+		case strings.HasSuffix(path, "/pulls/2/reviews"):
+			return 200, reviews
+		case strings.HasSuffix(path, "/actions/runs"):
+			run["workflow_id"], run["name"], run["head_sha"], run["display_title"], run["event"] = 1, "CI", "abc", "Fix", "push"
+			return 200, obj{"workflow_runs": []any{run, obj{"id": 7, "workflow_id": 1, "conclusion": "failure"}}}
+		case strings.HasSuffix(path, "/releases"):
+			return 200, []any{obj{"tag_name": "v1", "name": "One", "body": "notes", "published_at": now}}
+		}
+		return 404, obj{"message": "Not Found"}
+	})
+	w := &watched{t: t, p: p, db: db, at: store.Scope{Fleet: f.ID, Project: 1}}
+	expect := func(what string, want ...string) {
+		t.Helper()
+		if got := w.poll(); strings.Join(got, "\n") != strings.Join(want, "\n") {
+			t.Errorf("%s: mail = %q, want %q", what, got, want)
+		}
+	}
+	expect("first look", "Open issue #1 Crash")
+	expect("nothing new")
+	if o, _ := db.Object(w.at, "github/issue", "1"); o.Rev != 1 {
+		t.Errorf("looking again made revision %d", o.Rev)
+	}
+	comments, issue["comments"] = append(comments, obj{"id": 7, "body": "On it. <!-- midwatch -->", "user": user("me")}), 1
+	expect("our own comment")
+	comments, issue["comments"] = append(comments, obj{"id": 9, "body": "Thanks", "user": user("ann")}), 2
+	expect("a comment", "ann commented on #1 Crash")
+	issue["body"] = "It crashes on start"
+	expect("an edit", "Edited: #1 Crash")
+	issue["state"] = "closed"
+	expect("closed")
+	issue["state"] = "open"
+	expect("reopened", "Reopened: #1 Crash")
+	items = append(items, old)
+	expect("a comment on what was closed long ago", "bob commented on #3 Old")
+	reviews = append(reviews, obj{"id": 4, "state": "CHANGES_REQUESTED", "user": user("eve"), "body": "no"})
+	expect("a review", "eve reviewed #2 Fix: changes requested")
+	run = obj{"id": 9, "conclusion": "failure"}
+	expect("a broken trunk", "CI fails on main: Fix")
+	expect("the same run")
+	run = obj{"id": 10, "conclusion": "success"}
+	expect("a trunk that is well again")
+	if o, _ := db.Object(w.at, "github/workflow", "1"); o.Text("state") != "passing" {
+		t.Errorf("workflow = %+v", o)
 	}
 }
 
@@ -215,16 +242,16 @@ func TestLiveGitHub(t *testing.T) {
 		return "Bearer " + strings.TrimSpace(string(out)), err
 	})
 	repo := os.Getenv("MIDWATCH_LIVE_REPO")
-	got, err := p.Poll(t.Context(), repo, "main", "")
+	got, err := p.Poll(t.Context(), repo, "main", "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, e := range got.Events {
-		fmt.Printf("%-14s %-6s %s\n", e.Key, e.Kind, e.Title)
+	for _, x := range got.Puts {
+		fmt.Printf("%-16s %-8s %-10s %s\n", x.Type, x.Key, x.Event, x.Mail)
 	}
-	var r map[string]any
-	if err := p.Do(t.Context(), "repo", map[string]any{"repo": repo}, &r); err != nil {
+	c, err := p.Connect(t.Context(), "https://github.com/"+repo)
+	fmt.Printf("%+v\n", c)
+	if err != nil {
 		t.Fatal(err)
 	}
-	fmt.Println(r)
 }

@@ -26,6 +26,7 @@ const usage = `Midwatch keeps your projects while you sleep.
   midwatch service install       run it in the background, now and after each login
   midwatch service uninstall     stop that
   midwatch status                show what is going on, as JSON
+  midwatch mw [--fleet name] …   what captains and crews use, and their owner can: midwatch mw help
   midwatch call <op> [json]      ask the core for anything the app can
   midwatch version
 
@@ -60,7 +61,7 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 		}
 		return service(ctx, dir, args[1])
 	case "status":
-		return call(ctx, dir, "", out, "state", nil)
+		return call(ctx, dir, out, "state", nil)
 	case "call":
 		if len(args) < 2 {
 			return errors.New("call what?")
@@ -72,9 +73,9 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 				return errors.New("the arguments are not JSON")
 			}
 		}
-		return call(ctx, dir, "", out, args[1], body)
-	case "captain":
-		return captain(ctx, dir, args[1:], in, out)
+		return call(ctx, dir, out, args[1], body)
+	case "mw":
+		return mw(ctx, dir, args[1:], in, out)
 	case "version", "--version":
 		_, err := fmt.Fprintln(out, version)
 		return err
@@ -85,8 +86,8 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 	return fmt.Errorf("there is no command %q; see midwatch help", args[0])
 }
 
-func call(ctx context.Context, dir home.Dir, token string, out io.Writer, op string, args any) error {
-	c, err := api.Dial(dir, token)
+func call(ctx context.Context, dir home.Dir, out io.Writer, op string, args any) error {
+	c, err := api.Dial(dir, "")
 	if err != nil {
 		return err
 	}

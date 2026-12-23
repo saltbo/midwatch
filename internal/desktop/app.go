@@ -47,13 +47,12 @@ type App struct {
 	Page    *ui.Signal[string]
 	Lang    *ui.Signal[string]
 
-	task     *ui.Signal[int64] // the task looked at
+	job      *ui.Signal[int64] // the job looked at
 	adding   *ui.Signal[int64] // the fleet a project is being added to
 	fleeting *ui.Signal[bool]  // a fleet is being made
 	unread   *ui.Signal[map[int64]int]
 	drafts   map[string]*ui.Signal[string]
 	seen     map[int64]int64 // the last message told of, by fleet
-	told     map[string]bool // what was notified
 	started  bool
 	ctx      *ui.Context
 	flush    func() // runs what was posted, in tests
@@ -68,10 +67,10 @@ func New(core Core, lang string) *App {
 		Core: core, Post: func(f func()) { f() }, Notify: func(string, string, string) {},
 		Repair: func(context.Context) error { return nil }, SaveLanguage: func(string) {},
 		OpenAtLogin: func() bool { return false }, SetOpenAtLogin: func(bool) error { return nil }, Focused: func() bool { return true }, Changed: func() {},
-		State: ui.NewSignal[*api.State](nil), Trouble: ui.NewSignal(""), Page: ui.NewSignal("approvals"), Lang: ui.NewSignal(lang),
-		task: ui.NewSignal[int64](0), adding: ui.NewSignal[int64](0), fleeting: ui.NewSignal(false),
+		State: ui.NewSignal[*api.State](nil), Trouble: ui.NewSignal(""), Page: ui.NewSignal("jobs"), Lang: ui.NewSignal(lang),
+		job: ui.NewSignal[int64](0), adding: ui.NewSignal[int64](0), fleeting: ui.NewSignal(false),
 		unread: ui.NewSignalFunc(map[int64]int{}, func(a, b map[int64]int) bool { return reflect.DeepEqual(a, b) }),
-		drafts: map[string]*ui.Signal[string]{}, seen: map[int64]int64{}, told: map[string]bool{},
+		drafts: map[string]*ui.Signal[string]{}, seen: map[int64]int64{},
 	}
 }
 
@@ -140,18 +139,9 @@ func (a *App) Receive(st *api.State) {
 			unread[f.ID]++
 			a.Notify(a.t("Captain of ", "舰长 · ")+f.Name, plain(m.Text, 160), page)
 		}
-		for _, p := range f.Projects {
-			for _, x := range p.Approvals {
-				key := fmt.Sprintf("approval/%d", x.ID)
-				if !a.told[key] && !first {
-					a.Notify(p.Name+" · "+a.kind(x.Kind), x.Title, "approvals")
-				}
-				a.told[key] = true
-			}
-		}
 	}
 	a.unread.Set(unread)
-	if first && a.Page.Peek() == "approvals" && len(st.Fleets) > 0 && len(pending(st)) == 0 {
+	if first && a.Page.Peek() == "jobs" && len(st.Fleets) > 0 {
 		a.Page.Set(fmt.Sprintf("chat/%d", st.Fleets[0].ID))
 	}
 	a.State.Set(st)
@@ -174,8 +164,14 @@ func (a *App) read() {
 	a.unread.Set(next)
 }
 
-// Attention is how many things wait for the user.
-func (a *App) Attention() int { return len(pending(a.State.Peek())) }
+// Attention is how much the captains said that the user has not read.
+func (a *App) Attention() int {
+	n := 0
+	for _, x := range a.unread.Peek() {
+		n += x
+	}
+	return n
+}
 
 // Open shows a page, as a notification that was clicked does.
 func (a *App) Open(page string) {
@@ -256,30 +252,15 @@ func projectOf(st *api.State, id int64) api.Project {
 	return api.Project{}
 }
 
-func taskOf(st *api.State, id int64) (api.Task, api.Project) {
+func jobOf(st *api.State, id int64) (api.Job, api.Fleet) {
 	for _, f := range st.Fleets {
-		for _, p := range f.Projects {
-			for _, t := range p.Tasks {
-				if t.ID == id {
-					return t, p
-				}
+		for _, j := range f.Jobs {
+			if j.ID == id {
+				return j, f
 			}
 		}
 	}
-	return api.Task{}, api.Project{}
-}
-
-func pending(st *api.State) []store.Approval {
-	var out []store.Approval
-	if st == nil {
-		return nil
-	}
-	for _, f := range st.Fleets {
-		for _, p := range f.Projects {
-			out = append(out, p.Approvals...)
-		}
-	}
-	return out
+	return api.Job{}, api.Fleet{}
 }
 
 func ids[T any](items []T, id func(T) int64) []int64 {
@@ -292,63 +273,42 @@ func ids[T any](items []T, id func(T) int64) []int64 {
 
 // plain is the beginning of a Markdown text on one line.
 func plain(s string, n int) string {
-	s = strings.Join(strings.Fields(strings.NewReplacer("**", "", "`", "", "#", "").Replace(s)), " ")
+	s = strings.Join(strings.Fields(strings.NewReplacer("**", "", "`", "", "# ", " ", "##", "").Replace(s)), " ")
 	if r := []rune(s); len(r) > n {
 		return string(r[:n]) + "…"
 	}
 	return s
 }
 
-func (a *App) kind(kind string) string {
-	switch kind {
-	case store.ApproveMerge:
-		return a.t("Merge", "合并")
-	case store.ApproveRelease:
-		return a.t("Release", "发版")
-	case store.ApproveReply:
-		return a.t("Reply", "回复")
-	case store.ApproveCard:
-		return a.t("Reset card", "重置卡")
-	case store.ApproveAnswer:
-		return a.t("Question", "问题")
-	}
-	return kind
-}
-
 func (a *App) status(status string) string {
 	switch status {
-	case store.TaskQueued:
-		return a.t("Waiting to start", "等待开工")
-	case store.TaskWorking:
-		return a.t("Being worked on", "正在做")
-	case store.TaskReviewing:
-		return a.t("In review", "正在审查")
-	case store.TaskChecking:
-		return a.t("Waiting for CI", "等 CI")
-	case store.TaskApproval:
-		return a.t("Waiting for you", "等你批准")
-	case store.TaskVerifying:
-		return a.t("Checking it works", "合并后验证")
-	case store.TaskBlocked:
+	case store.JobQueued:
+		return a.t("In the queue", "排队中")
+	case store.JobRunning:
+		return a.t("Being done", "正在做")
+	case store.JobWaiting:
+		return a.t("Waits for something", "在等结果")
+	case store.JobStuck:
 		return a.t("Stuck", "卡住了")
-	case store.TaskDone:
+	case store.JobDone:
 		return a.t("Done", "已完成")
-	case store.TaskCancelled:
-		return a.t("Cancelled", "已取消")
+	case store.JobCancelled:
+		return a.t("Given up", "已放弃")
 	}
 	return status
 }
 
-func (a *App) session(kind string) string {
-	switch kind {
-	case store.Work:
-		return a.t("Work", "开发")
-	case store.Review:
-		return a.t("Review", "审查")
-	case store.Verify:
-		return a.t("Verification", "验证")
+// model is a model as people read it.
+func model(name string) string {
+	m, err := store.ParseModel(name)
+	if err != nil {
+		return name
 	}
-	return kind
+	out := provider(m.Provider) + " · " + m.Model
+	if m.Effort != "" {
+		out += " · " + m.Effort
+	}
+	return out
 }
 
 func provider(name string) string {
