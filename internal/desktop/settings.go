@@ -22,17 +22,7 @@ func (a *App) settings() {
 				ui.SelectNamed(lang, []string{"en", "zh"}, language).Label(a.t("Language", "语言")).Style(s.Width(150))
 			})
 			ui.Watch(lang.Get, func(v, _ string) { a.SaveLanguage(v); a.Lang.Set(v) })
-			setting(a.t("Runs agents with", "用什么来跑智能体"), a.t("Sessions that run now stay where they are.", "正在跑的会话不受影响。"), func() {
-				st := a.State.Peek()
-				rt := ui.NewSignal(st.Runtime)
-				ui.SelectNamed(rt, st.Runtimes, func(n string) string {
-					if n == "claude" {
-						return "Claude Code"
-					}
-					return provider(n)
-				}).Label(a.t("Runs agents with", "用什么来跑智能体")).Style(s.Width(150))
-				ui.Watch(rt.Get, func(v, _ string) { a.do("runtime.set", map[string]any{"name": v}, nil) })
-			})
+			a.runsWith(a.t("Sessions that run now stay where they are.", "正在跑的会话不受影响。"))
 			a.atLogin()
 		})
 		fleets := look(a, func(st *api.State) []int64 { return ids(st.Fleets, func(f api.Fleet) int64 { return f.ID }) })
@@ -42,6 +32,47 @@ func (a *App) settings() {
 			ui.Text(a.t("A fleet is a captain with projects and a share of the quota of its own.", "一支舰队有自己的舰长、项目和额度。")).Style(muted)
 		})
 		ui.Text(func() string { return "Midwatch " + a.State.Get().Version }).Style(muted)
+	})
+}
+
+// runsWith is the choice of what runs the agents, the same wherever it is made.
+// The checks that the core answers with are shown at once.
+func (a *App) runsWith(hint string) {
+	now := look(a, func(st *api.State) string { return st.Runtime })
+	name := a.t("Runs agents with", "用什么来跑智能体")
+	setting(name, hint, func() {
+		held := now.Peek() // what the control last agreed on with the core
+		rt, asking := ui.NewSignal(held), ui.NewSignal(false)
+		ui.SelectNamed(rt, a.State.Peek().Runtimes, func(n string) string {
+			if n == "claude" {
+				return "Claude Code"
+			}
+			return provider(n)
+		}).Label(name).Disabled(asking).Style(s.Width(150))
+		ui.Watch(now.Get, func(v, _ string) {
+			held = v
+			rt.Set(v)
+		})
+		ui.Watch(rt.Get, func(v, _ string) {
+			if v == held {
+				return
+			}
+			held = v
+			asking.Set(true)
+			var got []api.Check
+			a.ask("runtime.set", map[string]any{"name": v}, &got, func(err error) {
+				asking.Set(false)
+				if err != nil {
+					held = now.Peek()
+					rt.Set(held)
+					a.toast(err.Error(), true)
+					return
+				}
+				next := *a.State.Peek()
+				next.Runtime, next.Checks = v, got
+				a.State.Set(&next)
+			})
+		})
 	})
 }
 

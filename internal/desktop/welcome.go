@@ -41,9 +41,13 @@ func (a *App) welcome() {
 			a.ask("project.new", map[string]any{"fleet": f.ID, "name": name, "goal": strings.TrimSpace(goal.Peek()), "connect": targets(slugs)}, nil, func(err error) {
 				a.Open(fmt.Sprintf("chat/%d", f.ID))
 				if err != nil { // the fleet is there; its project can be added again
+					a.draft("project/repos").Set(repos.Peek())
+					a.draft("project/goal").Set(goal.Peek())
 					a.adding.Set(f.ID)
 					fail(err)
 				}
+				repos.Set("")
+				goal.Set("")
 			})
 		})
 	}
@@ -59,6 +63,7 @@ func (a *App) welcome() {
 				})
 				ui.Column().Style(card).Children(func() {
 					ui.Text(a.t("1. What this Mac needs", "1. 这台 Mac 需要")).Style(heading)
+					a.runsWith(a.t("T3 Code lets you open any session and watch. With Claude Code alone, you can do without it.", "T3 Code 能让你打开任何一个会话看。只用 Claude Code 的话，可以不装它。"))
 					a.checks()
 				})
 				ui.Column().Style(card, s.Gap(14)).Children(func() {

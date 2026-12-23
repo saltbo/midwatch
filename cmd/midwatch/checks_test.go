@@ -1,14 +1,40 @@
 package main
 
 import (
+	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/saltbo/midwatch/internal/engine"
 	"github.com/saltbo/midwatch/internal/runtime"
 	"github.com/saltbo/midwatch/internal/store"
 )
+
+func TestMergePath(t *testing.T) {
+	sep := string(filepath.ListSeparator)
+	got := mergePath(strings.Join([]string{"/new", "/shared"}, sep), strings.Join([]string{"/old", "/shared", "/new"}, sep))
+	want := strings.Join([]string{"/new", "/shared", "/old"}, sep)
+	if got != want {
+		t.Fatalf("mergePath = %q, want %q", got, want)
+	}
+}
+
+func TestUsePathRefreshesAndDoesNotDuplicate(t *testing.T) {
+	bin := t.TempDir()
+	shell := filepath.Join(bin, "shell")
+	if err := os.WriteFile(shell, []byte("#!/bin/sh\nprintf '\\nmidwatch-path:/new/bin:/shared/bin\\n'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SHELL", shell)
+	t.Setenv("PATH", "/old/bin:/shared/bin")
+	usePath(context.Background())
+	usePath(context.Background())
+	if got, want := os.Getenv("PATH"), "/new/bin:/shared/bin:/old/bin"; got != want {
+		t.Fatalf("PATH = %q, want %q", got, want)
+	}
+}
 
 // What the user can mend is told apart, with programs made up for it.
 func TestChecks(t *testing.T) {
