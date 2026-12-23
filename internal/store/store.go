@@ -111,26 +111,31 @@ func (s *Store) migrate() error {
 	return nil
 }
 
+// backup keeps a copy of the database as it is now, at the given version. The
+// copy an earlier attempt left may be older than the data, because the user may
+// have worked on with the old version since, so it is always replaced, and only
+// by a new one that is complete, checked and on the disk.
 func (s *Store) backup(version int) error {
 	path := s.dbPath()
 	if _, err := os.Stat(path); err != nil {
 		return err
 	}
 	dir := filepath.Dir(path)
-	base := filepath.Base(path)
-	name := fmt.Sprintf("%s.backup-v%d", path, version)
-	if _, err := os.Stat(name); err == nil {
-		if s.validBackup(name, version) {
-			return nil
-		}
-		if err := os.Remove(name); err != nil {
-			return fmt.Errorf("remove unusable backup %s: %w", name, err)
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
+	unfinished := "." + filepath.Base(path) + ".backup-"
+	// A core that was killed while it wrote a copy left it here.
+	entries, err := os.ReadDir(dir)
+	if err != nil {
 		return err
 	}
+	for _, e := range entries {
+		if e.IsDir() && strings.HasPrefix(e.Name(), unfinished) {
+			if err := os.RemoveAll(filepath.Join(dir, e.Name())); err != nil {
+				return err
+			}
+		}
+	}
 
-	tmpDir, err := os.MkdirTemp(dir, "."+base+".backup-*")
+	tmpDir, err := os.MkdirTemp(dir, unfinished+"*")
 	if err != nil {
 		return err
 	}
@@ -143,36 +148,53 @@ func (s *Store) backup(version int) error {
 	if err := os.Chmod(tmpPath, 0o600); err != nil {
 		return err
 	}
-	// A hard link publishes the complete file without replacing an existing
-	// good backup. The temporary name is removed by the deferred cleanup.
-	if err := os.Link(tmpPath, name); err != nil {
-		if errors.Is(err, os.ErrExist) && s.validBackup(name, version) {
-			return nil
-		}
+	if err := checkBackup(tmpPath, version); err != nil {
+		return fmt.Errorf("the new copy is not usable: %w", err)
+	}
+	if err := syncPath(tmpPath); err != nil {
 		return err
 	}
-	return nil
+	if err := os.Rename(tmpPath, fmt.Sprintf("%s.backup-v%d", path, version)); err != nil {
+		return err
+	}
+	return syncPath(dir)
+}
+
+// syncPath has the system write a file, or the names in a directory, to the disk.
+func syncPath(path string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	return errors.Join(f.Sync(), f.Close())
 }
 
 func (s *Store) dbPath() string {
 	return s.path
 }
 
-func (s *Store) validBackup(path string, version int) bool {
+// checkBackup says what is wrong with a copy, if anything.
+func checkBackup(path string, version int) error {
 	db, err := sql.Open("sqlite3", "file:"+path+"?mode=ro")
 	if err != nil {
-		return false
+		return err
 	}
 	defer db.Close()
 	var got int
-	if err := db.QueryRow("PRAGMA user_version").Scan(&got); err != nil || got != version {
-		return false
+	if err := db.QueryRow("PRAGMA user_version").Scan(&got); err != nil {
+		return err
+	}
+	if got != version {
+		return fmt.Errorf("it has version %d, and not %d", got, version)
 	}
 	var integrity string
 	if err := db.QueryRow("PRAGMA integrity_check").Scan(&integrity); err != nil {
-		return false
+		return err
 	}
-	return integrity == "ok"
+	if integrity != "ok" {
+		return fmt.Errorf("integrity check: %s", integrity)
+	}
+	return nil
 }
 
 func (s *Store) pruneBackups() error {
