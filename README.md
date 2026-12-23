@@ -56,6 +56,13 @@ midwatch mw status
 
 Its data is in `~/.midwatch`, or where `MIDWATCH_HOME` says. `midwatch service uninstall` stops the watch and leaves the data.
 
+Before changing an existing database, the core writes a SQLite copy beside it,
+such as `core.db.backup-v1`, where the number is the database version before
+the migration. It keeps the three newest copies. To return to the old version,
+stop the core, move `core.db` aside, and rename the matching backup to
+`core.db`, then start the older core. Keep the `blobs/` directory in place. It
+contains the texts referenced by the database and is shared by these copies.
+
 ## Development
 
 Go is all you need. `make check` is what CI runs, and `make app` builds the app into `build/`.
