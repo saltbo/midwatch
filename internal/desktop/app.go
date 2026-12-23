@@ -4,7 +4,6 @@ package desktop
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"reflect"
 	"slices"
@@ -14,6 +13,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/saltbo/midwatch/internal/api"
+	"github.com/saltbo/midwatch/internal/launch"
 	"github.com/saltbo/midwatch/internal/store"
 )
 
@@ -29,8 +29,16 @@ type App struct {
 	Post func(func())
 	// Notify shows a system notification that opens a page.
 	Notify func(title, body, page string)
-	// Repair starts the core, or starts it again.
+	// Repair has the system start the core, or start it again. It does not wait
+	// until the core answers.
 	Repair func(ctx context.Context) error
+	// Run is what the core's latest run left word of.
+	Run func() launch.Run
+	// Explain finds the reason in an error, or without one looks for something
+	// that keeps the core from running.
+	Explain func(err error) launch.Failure
+	// Folder is where the data is, and Log what the core writes about itself.
+	Folder, Log string
 	// SaveLanguage remembers the language chosen.
 	SaveLanguage func(lang string)
 	// OpenAtLogin reads and changes whether the app opens at login.
@@ -43,7 +51,7 @@ type App struct {
 	Changed func()
 
 	State   *ui.Signal[*api.State] // nil until the core answered
-	Trouble *ui.Signal[string]     // why the core cannot be reached
+	Trouble *ui.Signal[Trouble]    // why the core cannot be reached
 	Page    *ui.Signal[string]
 	Lang    *ui.Signal[string]
 
@@ -54,6 +62,9 @@ type App struct {
 	drafts   map[string]*ui.Signal[string]
 	seen     map[int64]int64 // the last message told of, by fleet
 	started  bool
+	again    chan struct{} // the user wants the core started
+	pause    time.Duration // between two looks at a core that does not answer
+	now      func() time.Time
 	ctx      *ui.Context
 	flush    func() // runs what was posted, in tests
 }
@@ -65,9 +76,17 @@ func New(core Core, lang string) *App {
 	}
 	return &App{
 		Core: core, Post: func(f func()) { f() }, Notify: func(string, string, string) {},
-		Repair: func(context.Context) error { return nil }, SaveLanguage: func(string) {},
-		OpenAtLogin: func() bool { return false }, SetOpenAtLogin: func(bool) error { return nil }, Focused: func() bool { return true }, Changed: func() {},
-		State: ui.NewSignal[*api.State](nil), Trouble: ui.NewSignal(""), Page: ui.NewSignal("jobs"), Lang: ui.NewSignal(lang),
+		Repair: func(context.Context) error { return nil }, Run: func() launch.Run { return launch.Run{} },
+		Explain: func(err error) launch.Failure {
+			if err == nil {
+				return launch.Failure{}
+			}
+			return launch.Failure{Error: err.Error()}
+		},
+		again: make(chan struct{}, 1), pause: time.Second, now: time.Now,
+		SaveLanguage: func(string) {},
+		OpenAtLogin:  func() bool { return false }, SetOpenAtLogin: func(bool) error { return nil }, Focused: func() bool { return true }, Changed: func() {},
+		State: ui.NewSignal[*api.State](nil), Trouble: ui.NewSignal(Trouble{}), Page: ui.NewSignal("jobs"), Lang: ui.NewSignal(lang),
 		job: ui.NewSignal[int64](0), adding: ui.NewSignal[int64](0), fleeting: ui.NewSignal(false),
 		unread: ui.NewSignalFunc(map[int64]int{}, func(a, b map[int64]int) bool { return reflect.DeepEqual(a, b) }),
 		drafts: map[string]*ui.Signal[string]{}, seen: map[int64]int64{},
@@ -82,44 +101,9 @@ func (a *App) t(en, zh string) string {
 	return en
 }
 
-// Follow keeps the state fresh until ctx ends.
-func (a *App) Follow(ctx context.Context) {
-	var rev int64
-	tries := 0
-	for ctx.Err() == nil {
-		var st api.State
-		err := a.Core.Call(ctx, "state", map[string]any{"rev": rev}, &st)
-		if err == nil && a.Version != "" && st.Version != "dev" && st.Version != a.Version && tries < 3 {
-			// The app was updated, and the core of before still runs.
-			err = fmt.Errorf("the core is version %s, and the app %s", st.Version, a.Version)
-			tries++
-			if e := a.Repair(ctx); e != nil {
-				err = errors.Join(err, e)
-			}
-		} else if errors.Is(err, api.ErrNotRunning) && tries < 3 {
-			tries++
-			if e := a.Repair(ctx); e != nil {
-				err = e
-			}
-		}
-		if err != nil {
-			rev = 0
-			msg := err.Error()
-			a.Post(func() { a.Trouble.Set(msg) })
-			select {
-			case <-ctx.Done():
-			case <-time.After(time.Second):
-			}
-			continue
-		}
-		rev, tries = st.Rev, 0
-		a.Post(func() { a.Receive(&st) })
-	}
-}
-
 // Receive shows a new state, and tells the user what they should hear of.
 func (a *App) Receive(st *api.State) {
-	a.Trouble.Set("")
+	a.Trouble.Set(Trouble{})
 	first := !a.started
 	a.started = true
 	unread := map[int64]int{}
@@ -210,8 +194,6 @@ func (a *App) toast(text string, bad bool) {
 	}
 	a.ctx.AddToast(t)
 }
-
-func (a *App) background() context.Context { return context.Background() }
 
 // draft is a text the user is writing. It outlives the page it is on.
 func (a *App) draft(key string) *ui.Signal[string] {

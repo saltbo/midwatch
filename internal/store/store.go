@@ -33,6 +33,27 @@ const backupKeep = 3
 // ErrNotFound is returned when no row matches.
 var ErrNotFound = errors.New("not found")
 
+// NewerError is returned for a database that a newer version has updated. It is
+// left as it is.
+type NewerError struct{ Has, Knows int }
+
+func (e *NewerError) Error() string {
+	return fmt.Sprintf("the database is from a newer Midwatch (version %d, this one knows %d)", e.Has, e.Knows)
+}
+
+// BackupError is returned when the copy that comes before an update could not
+// be made. The database was not updated.
+type BackupError struct {
+	Version int
+	Err     error
+}
+
+func (e *BackupError) Error() string {
+	return fmt.Sprintf("backup before migration from version %d: %v", e.Version, e.Err)
+}
+
+func (e *BackupError) Unwrap() error { return e.Err }
+
 // Store is the database, and tells its watchers when anything changed.
 type Store struct {
 	db    *sql.DB
@@ -77,7 +98,7 @@ func (s *Store) migrate() error {
 		return err
 	}
 	if v > len(migrations) {
-		return fmt.Errorf("the database is from a newer Midwatch (version %d, this one knows %d)", v, len(migrations))
+		return &NewerError{Has: v, Knows: len(migrations)}
 	}
 	if v < len(migrations) {
 		var tables int
@@ -88,7 +109,7 @@ func (s *Store) migrate() error {
 		// keeping before it is changed, even when its tables have no rows.
 		if v > 0 || tables > 0 {
 			if err := s.backup(v); err != nil {
-				return fmt.Errorf("backup before migration from version %d: %w", v, err)
+				return &BackupError{Version: v, Err: err}
 			}
 		}
 	}
