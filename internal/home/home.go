@@ -32,6 +32,10 @@ func (d Dir) Make() error { return os.MkdirAll(string(d), 0o700) }
 // DB is the database.
 func (d Dir) DB() string { return d.join("core.db") }
 
+// LegacyDB is the database used by Midwatch 0.1.x. It is only used to notice
+// an upgrade; the current core never opens it.
+func (d Dir) LegacyDB() string { return d.join("midwatch.db") }
+
 // Socket is where the core listens. Systems allow a socket's path about a
 // hundred bytes, so a data directory deeper than that has it elsewhere.
 func (d Dir) Socket() string {

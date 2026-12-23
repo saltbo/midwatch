@@ -316,6 +316,9 @@ func (s *Server) look(ctx context.Context) []Check {
 func (s *Server) State(ctx context.Context) (State, error) {
 	db := s.Engine.Store
 	st := State{Rev: db.Rev(), Version: s.Version, Checks: s.look(ctx)}
+	if info, err := os.Stat(s.Home.LegacyDB()); err == nil && !info.IsDir() {
+		st.LegacyDB = s.Home.LegacyDB()
+	}
 	r, err := s.Engine.Runtime()
 	if err != nil {
 		return st, err

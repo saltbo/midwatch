@@ -163,6 +163,25 @@ func TestWelcomeRuntime(t *testing.T) {
 	}
 }
 
+func TestWelcomeLegacyDBNotice(t *testing.T) {
+	a, _, tt := open(t, &api.State{Version: "dev", Runtime: "t3", Checks: []api.Check{{Name: "github"}, {Name: "t3"}}, LegacyDB: "/tmp/custom-midwatch/midwatch.db"})
+	if !tt.HasText("旧数据没有删除") || !tt.HasText("/tmp/custom-midwatch/midwatch.db") {
+		t.Fatalf("legacy data notice is missing: %q", tt.Texts())
+	}
+	shoot(t, tt, "welcome-legacy-zh")
+	a.Lang.Set("en")
+	tt.Advance(time.Second)
+	if !tt.HasText("Nothing was deleted") || !tt.HasText("/tmp/custom-midwatch/midwatch.db") {
+		t.Fatalf("English legacy data notice is missing: %q", tt.Texts())
+	}
+	shoot(t, tt, "welcome-legacy-en")
+	a.Receive(&api.State{Version: "dev", Runtime: "t3", Checks: []api.Check{{Name: "github"}, {Name: "t3"}}, LegacyDB: "/tmp/custom-midwatch/midwatch.db", Fleets: []api.Fleet{{Fleet: store.Fleet{ID: 1}}}})
+	tt.Advance(time.Second)
+	if tt.HasText("Nothing was deleted") {
+		t.Fatal("legacy notice remains after creating a fleet")
+	}
+}
+
 // A first repository that cannot be connected is not typed again.
 func TestWelcomeProjectRefused(t *testing.T) {
 	a, c, tt := open(t, newUser("t3", api.Check{Name: "github"}, api.Check{Name: "t3"}))
