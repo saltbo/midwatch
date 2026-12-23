@@ -50,6 +50,9 @@ func (d Dir) Socket() string {
 // OwnerToken is the file with the token of the user's own programs.
 func (d Dir) OwnerToken() string { return d.join("owner.token") }
 
+// Launch is the record of the core's latest run.
+func (d Dir) Launch() string { return d.join("launch.json") }
+
 // Log is the core's log.
 func (d Dir) Log() string { return d.join("midwatch.log") }
 
