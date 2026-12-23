@@ -129,30 +129,13 @@ func (a *App) toolbox(id int64) {
 func (a *App) numbers(id int64) {
 	set := look(a, func(st *api.State) engine.Settings { return fleetOf(st, id).Settings })
 	models := look(a, func(st *api.State) []engine.Record { return fleetOf(st, id).Models })
-	many := func(list string) string {
-		var out []string
-		for _, m := range strings.Split(list, ",") {
-			out = append(out, model(strings.TrimSpace(m)))
-		}
-		return strings.Join(out, a.t(", else ", "，没额度时用 "))
-	}
-	minutes := func(n int) string { return fmt.Sprintf(a.t("%d min", "%d 分钟"), n) }
 	ui.Column().Style(s.Gap(14), s.Width(s.Fill)).Children(func() {
-		for _, x := range []struct {
-			name, hint string
-			value      func(engine.Settings) string
-		}{
-			{a.t("Seats", "席位"), a.t("How many jobs are done at once.", "同时做几件事。"), func(x engine.Settings) string { return fmt.Sprint(x.Seats) }},
-			{a.t("Low water", "补货线"), a.t("With fewer jobs than this in the queue, the captain is woken to plan more.", "排队的任务少于这个数，就叫舰长来安排。"), func(x engine.Settings) string { return fmt.Sprint(x.LowWater) }},
-			{a.t("Results wait", "结果攒多久"), a.t("How long a finished job waits for others before the captain looks.", "做完的任务最多等多久，跟别的一起交给舰长看。"), func(x engine.Settings) string { return minutes(x.Ripen) }},
-			{a.t("Rounds", "定期巡视"), a.t("The captain is woken this often in any case.", "再安静，隔这么久舰长也会起来看一遍。"), func(x engine.Settings) string { return minutes(x.Cycle) }},
-			{a.t("Captain, in the chat", "舰长（跟你对话）"), "", func(x engine.Settings) string { return many(x.Chat) }},
-			{a.t("Captain, at its mail", "舰长（处理信箱）"), "", func(x engine.Settings) string { return many(x.Office) }},
-			{a.t("Crew", "船员"), a.t("For jobs the captain names no model for.", "舰长没指定模型时用。"), func(x engine.Settings) string { return many(x.Crew) }},
-			{a.t("Secretary", "秘书"), a.t("Decides only whether to wake the captain now.", "只判断要不要现在叫醒舰长。"), func(x engine.Settings) string { return many(x.Secretary) }},
-		} {
-			setting(x.name, x.hint, func() {
-				ui.Text(func() string { return x.value(set.Get()) }).Selectable().Style(s.MaxWidth(380), s.TextAlign(s.End))
+		for i, k := range a.knobs() {
+			setting(k.name, k.hint, func() {
+				ui.Text(func() string {
+					now := a.knobs()[i]
+					return now.show(values(set.Get())[now.key])
+				}).Selectable().Style(s.MaxWidth(380), s.TextAlign(s.End))
 			})
 		}
 		ui.Divider()
@@ -178,6 +161,13 @@ func (a *App) numbers(id int64) {
 
 func (a *App) changes(id int64) {
 	changes := look(a, func(st *api.State) []api.Change { return fleetOf(st, id).Changes })
+	titles := look(a, func(st *api.State) map[int64]string {
+		out := map[int64]string{}
+		for _, p := range fleetOf(st, id).Handbook {
+			out[p.ID] = p.Object.Text("title")
+		}
+		return out
+	})
 	ui.Column().Style(s.Gap(4), s.Width(s.Fill)).Children(func() {
 		ui.Show(func() bool { return len(changes.Get()) == 0 }, func() {
 			empty(bookIcon, a.t("Nothing changed yet", "还没有改动"), a.t("When the captain changes how it works, what and why is listed here.", "舰长改了工作方式，改了什么、为什么改，都会列在这里。"))
@@ -185,8 +175,7 @@ func (a *App) changes(id int64) {
 		ui.For(changes, func(x api.Change) string { return fmt.Sprint(x.ID, "/", x.Now) }, func(x api.Change) {
 			ui.Row().Style(rowStyle, s.Width(s.Fill)).Children(func() {
 				ui.Column().Style(grow, s.Gap(2)).Children(func() {
-					what := a.changed(x)
-					ui.Text(what)
+					ui.Text(func() string { return a.changed(x, titles.Get()) })
 					line := a.t("The captain", "舰长")
 					if x.Actor == "owner" {
 						line = a.t("You", "你")
@@ -207,17 +196,18 @@ func (a *App) changes(id int64) {
 	})
 }
 
-func (a *App) changed(x api.Change) string {
+// changed says what a change was to, with the names the other pages use. A
+// page of the handbook that is no longer in use has only its key.
+func (a *App) changed(x api.Change, titles map[int64]string) string {
 	switch x.Type {
 	case "core/handbook":
-		return a.t("Handbook: ", "手册：") + x.Key
+		name := titles[x.ObjectID]
+		if name == "" {
+			name = x.Key
+		}
+		return a.t("Handbook: ", "手册：") + name
 	case "core/toolbox":
 		return a.t("A new version of the toolbox", "工具箱新版本")
 	}
-	var parts []string
-	for k, v := range x.Patch {
-		parts = append(parts, fmt.Sprintf("%s = %v", k, v))
-	}
-	slices.Sort(parts)
-	return a.t("Settings: ", "设置：") + strings.Join(parts, ", ")
+	return a.settingsChanged(x.Patch)
 }
