@@ -83,7 +83,8 @@ func serve(ctx context.Context, dir home.Dir) error {
 		return err
 	}
 	srv := &api.Server{Engine: e, Home: dir, Version: programVersion,
-		Checks: func(ctx context.Context) []api.Check { return checks(ctx, e, gh) },
+		Checks:  func(ctx context.Context) []api.Check { return checks(ctx, e, gh) },
+		Refresh: usePath,
 		Providers: func() (have []string) {
 			for _, p := range engine.Providers {
 				if _, err := exec.LookPath(p); err == nil {
@@ -191,7 +192,7 @@ func usePath(ctx context.Context) {
 	if sh == "" {
 		return
 	}
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	const mark = "midwatch-path:"
 	out, err := exec.CommandContext(ctx, sh, "-lic", "printf '\\n"+mark+"%s\\n' \"$PATH\"").Output()
@@ -200,7 +201,26 @@ func usePath(ctx context.Context) {
 	}
 	for _, l := range strings.Split(string(out), "\n") {
 		if p, ok := strings.CutPrefix(l, mark); ok && p != "" {
-			_ = os.Setenv("PATH", p+string(filepath.ListSeparator)+os.Getenv("PATH"))
+			_ = os.Setenv("PATH", mergePath(p, os.Getenv("PATH")))
+			return
 		}
 	}
+}
+
+func mergePath(fromShell, current string) string {
+	seen := make(map[string]struct{})
+	paths := make([]string, 0)
+	for _, list := range []string{fromShell, current} {
+		for _, p := range strings.Split(list, string(filepath.ListSeparator)) {
+			if p == "" {
+				continue
+			}
+			if _, ok := seen[p]; ok {
+				continue
+			}
+			seen[p] = struct{}{}
+			paths = append(paths, p)
+		}
+	}
+	return strings.Join(paths, string(filepath.ListSeparator))
 }

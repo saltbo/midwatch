@@ -27,6 +27,8 @@ type Server struct {
 	Checks func(ctx context.Context) []Check
 	// Providers are those the user has the programs of.
 	Providers func() []string
+	// Refresh updates process-wide discovery state before an explicit check.
+	Refresh func(context.Context)
 
 	mu      sync.Mutex
 	checks  []Check
@@ -222,6 +224,9 @@ func (s *Server) ownerOps() map[string]op {
 			return s.State(context.WithoutCancel(ctx))
 		}),
 		"check": take(func(ctx context.Context, _ struct{}) (any, error) {
+			if s.Refresh != nil {
+				s.Refresh(ctx)
+			}
 			s.forget()
 			return s.look(ctx), nil
 		}),

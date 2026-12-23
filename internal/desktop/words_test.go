@@ -101,6 +101,20 @@ func TestStrangeMail(t *testing.T) {
 	}
 }
 
+func TestQuotaSubjectsUseStructuredChanges(t *testing.T) {
+	a := New(nil, "zh")
+	base := func(change string) api.Mail {
+		return api.Mail{Subject: "old English news", Object: &store.Object{Type: "core/quota", Data: map[string]any{"provider": "claude"}}, Entry: &store.Entry{Event: "shifted", Payload: map[string]any{
+			"change": change, "window": "7d", "used": 83.0, "resets": "2026-12-24T15:00:00Z", "plan": "Pro", "cards": 2.0,
+		}}}
+	}
+	for change, want := range map[string]string{"early_reset": "提前重置", "reset": "到期重新开始", "reset_time": "重置时间变了", "nearly_used": "快用完", "plan": "套餐变了", "cards": "重置卡"} {
+		if got := a.subject(&api.State{}, base(change)); !strings.Contains(got, want) || !strings.Contains(got, "83%") || !strings.Contains(got, "下次重置") {
+			t.Errorf("%s: %q", change, got)
+		}
+	}
+}
+
 // What was open before the watch began is told from what is new, also when the
 // mail has another reason by now.
 func TestAlready(t *testing.T) {

@@ -30,7 +30,11 @@ var coreTypes = map[string]store.Type{
 	"toolbox": {Fields: store.Fields{"commands": {Type: "string[]", Required: true}, "files": {Type: "blob", Required: true}}},
 	"quota": {
 		Fields: store.Fields{"provider": {Type: "string", Required: true}},
-		Events: map[string]store.Fields{"shifted": {"news": {Type: "text", Required: true}}},
+		Events: map[string]store.Fields{"shifted": {
+			"news": {Type: "text", Required: true}, "change": {Type: "enum", Values: []string{"plan", "cards", "early_reset", "reset", "reset_time", "nearly_used"}},
+			"window": {Type: "string"}, "used": {Type: "number"}, "from_used": {Type: "number"},
+			"resets": {Type: "time"}, "from_resets": {Type: "time"}, "plan": {Type: "string"}, "cards": {Type: "int"},
+		}},
 	},
 	"model": {Fields: store.Fields{"good_at": {Type: "text", Required: true, Max: 4000}}},
 	"suggestion": {Fields: store.Fields{

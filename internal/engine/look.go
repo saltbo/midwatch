@@ -220,6 +220,11 @@ func (e *Engine) entry(t store.Type, x store.Entry, most int, outside bool) (str
 	b.WriteString("\n")
 	ev := t.Events[x.Event]
 	for _, k := range slices.Sorted(maps.Keys(x.Payload)) {
+		// Quota news has structured fields for the app, while news remains the
+		// single sentence agents have always read.
+		if x.Event == "shifted" && x.Payload["news"] != nil && x.Payload["change"] != nil && k != "news" {
+			continue
+		}
 		s := value(x.Payload[k])
 		if ev[k].Type == "blob" {
 			var err error
