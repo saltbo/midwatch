@@ -38,7 +38,7 @@ func (e *Engine) stepQuota(ctx context.Context) error {
 		}
 		errs = append(errs, e.Store.SaveAccount(now), e.charge(p, old, now))
 		if oldErr == nil {
-			for _, news := range shifts(old, now, time.Now()) {
+			for _, news := range shiftsDetailed(old, now, time.Now()) {
 				errs = append(errs, e.quotaNews(p, news))
 			}
 		}
@@ -81,14 +81,21 @@ func (e *Engine) charge(provider string, old, now store.Account) error {
 
 // shifts says what changed about an account that a plan made before would not
 // expect.
-func shifts(old, now store.Account, at time.Time) []string {
-	var out []string
+type quotaShift struct {
+	news, change, window, resets, fromResets, plan string
+	used, fromUsed                                 float64
+	cards                                          int
+}
+
+func shiftsDetailed(old, now store.Account, at time.Time) []quotaShift {
+	var out []quotaShift
 	name := title(now.Provider)
+	week, _ := now.Window("7d")
 	if old.Plan != "" && now.Plan != old.Plan {
-		out = append(out, fmt.Sprintf("%s's plan changed from %s to %s.", name, old.Plan, now.Plan))
+		out = append(out, quotaShift{change: "plan", plan: now.Plan, window: "7d", used: week.Used, resets: week.Resets, news: fmt.Sprintf("%s's plan changed from %s to %s.", name, old.Plan, now.Plan)})
 	}
 	if now.Cards > old.Cards {
-		out = append(out, fmt.Sprintf("Your owner has %s. Each makes %s's limits start again at once, which pays off when a limit is nearly used up and its reset is far away: `mw card` uses one.", cards(now), name))
+		out = append(out, quotaShift{change: "cards", cards: now.Cards, window: "7d", used: week.Used, resets: week.Resets, news: fmt.Sprintf("Your owner has %s. Each makes %s's limits start again at once, which pays off when a limit is nearly used up and its reset is far away: `mw card` uses one.", cards(now), name)})
 	}
 	for _, w := range now.Windows {
 		was, ok := old.Window(w.Name)
@@ -100,14 +107,22 @@ func shifts(old, now store.Account, at time.Time) []string {
 		left := next.Sub(at).Round(time.Hour)
 		switch {
 		case w.Used < was.Used-1 && at.Before(due.Add(-10*time.Minute)):
-			out = append(out, fmt.Sprintf("%s's %s limit was reset early: it went from %.0f%% to %.0f%% used, and resets next in %s. There is more room than planned.", name, w.Name, was.Used, w.Used, left))
+			out = append(out, quotaShift{change: "early_reset", window: w.Name, used: w.Used, fromUsed: was.Used, resets: w.Resets, fromResets: was.Resets, news: fmt.Sprintf("%s's %s limit was reset early: it went from %.0f%% to %.0f%% used, and resets next in %s. There is more room than planned.", name, w.Name, was.Used, w.Used, left)})
 		case w.Used < was.Used-1:
-			out = append(out, fmt.Sprintf("%s's %s limit started again: %.0f%% used, next reset in %s.", name, w.Name, w.Used, left))
+			out = append(out, quotaShift{change: "reset", window: w.Name, used: w.Used, resets: w.Resets, news: fmt.Sprintf("%s's %s limit started again: %.0f%% used, next reset in %s.", name, w.Name, w.Used, left)})
 		case math.Abs(next.Sub(due).Hours()) > 1:
-			out = append(out, fmt.Sprintf("%s's %s limit now resets in %s, not when it was going to (%s).", name, w.Name, left, was.Resets))
+			out = append(out, quotaShift{change: "reset_time", window: w.Name, used: w.Used, resets: w.Resets, fromResets: was.Resets, news: fmt.Sprintf("%s's %s limit now resets in %s, not when it was going to (%s).", name, w.Name, left, was.Resets)})
 		case was.Used < 80 && w.Used >= 80:
-			out = append(out, fmt.Sprintf("%s's %s limit is %.0f%% used, and resets in %s.", name, w.Name, w.Used, left))
+			out = append(out, quotaShift{change: "nearly_used", window: w.Name, used: w.Used, resets: w.Resets, news: fmt.Sprintf("%s's %s limit is %.0f%% used, and resets in %s.", name, w.Name, w.Used, left)})
 		}
+	}
+	return out
+}
+
+func shifts(old, now store.Account, at time.Time) []string {
+	out := make([]string, 0)
+	for _, s := range shiftsDetailed(old, now, at) {
+		out = append(out, s.news)
 	}
 	return out
 }
@@ -121,7 +136,7 @@ func cards(a store.Account) string {
 }
 
 // quotaNews posts what changed to every fleet that works.
-func (e *Engine) quotaNews(provider, news string) error {
+func (e *Engine) quotaNews(provider string, s quotaShift) error {
 	return e.Store.Tx(func(tx *store.Store) error {
 		fleets, err := store.Find[store.Fleet](tx, "WHERE paused = 0")
 		if err != nil {
@@ -129,7 +144,7 @@ func (e *Engine) quotaNews(provider, news string) error {
 		}
 		for _, f := range fleets {
 			if _, _, err := tx.Commit(store.Scope{Fleet: f.ID}, store.Actor{Name: "quota"}, store.Put{
-				Type: "core/quota", Key: provider, Patch: map[string]any{"provider": provider}, Event: "shifted", Payload: map[string]any{"news": news}, Mail: news,
+				Type: "core/quota", Key: provider, Patch: map[string]any{"provider": provider}, Event: "shifted", Payload: map[string]any{"news": s.news, "change": s.change, "window": s.window, "used": s.used, "from_used": s.fromUsed, "resets": s.resets, "from_resets": s.fromResets, "plan": s.plan, "cards": s.cards}, Mail: s.news,
 			}); err != nil {
 				return err
 			}
