@@ -36,7 +36,7 @@ func run(ctx context.Context, dir, stdin, name string, args ...string) (string, 
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	if err := cmd.Run(); err != nil {
 		if errors.Is(err, exec.ErrNotFound) {
-			return "", fmt.Errorf("%s is not installed", name)
+			return "", &Lack{NotInstalled, name + " is not installed"}
 		}
 		if ctx.Err() != nil {
 			return "", fmt.Errorf("%s %s: %w", name, args[0], ctx.Err())

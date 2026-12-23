@@ -151,14 +151,14 @@ func (t *T3) Check(ctx context.Context) error {
 	}
 	res, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return errors.New("T3 Code is not running")
+		return &Lack{NotRunning, "T3 Code is not running"}
 	}
 	defer res.Body.Close()
 	var env struct {
 		ID string `json:"environmentId"`
 	}
 	if err := json.NewDecoder(res.Body).Decode(&env); err != nil || env.ID == "" {
-		return errors.New("T3 Code is still starting")
+		return &Lack{NotReady, "T3 Code is still starting"}
 	}
 	return nil
 }
@@ -310,7 +310,7 @@ func (t *T3) origin() (string, error) {
 	}
 	b, err := os.ReadFile(filepath.Join(dir, "server-runtime.json"))
 	if err != nil {
-		return "", errors.New("T3 Code is not running")
+		return "", &Lack{NotRunning, "T3 Code is not running"}
 	}
 	var r struct {
 		Origin string `json:"origin"`

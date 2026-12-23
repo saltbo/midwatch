@@ -144,6 +144,10 @@ func checks(ctx context.Context, e *engine.Engine, gh *githubToken) []api.Check 
 		c := api.Check{Name: name}
 		if err != nil {
 			c.Error = err.Error()
+			var l *runtime.Lack
+			if errors.As(err, &l) {
+				c.Lack = l.What
+			}
 		}
 		return c
 	}
@@ -170,11 +174,11 @@ func (g *githubToken) get(ctx context.Context) (string, error) {
 		return g.val, nil
 	}
 	if _, err := exec.LookPath("gh"); err != nil {
-		return "", errors.New("the GitHub command line (gh) is not installed")
+		return "", &runtime.Lack{What: runtime.NotInstalled, Text: "the GitHub command line (gh) is not installed"}
 	}
 	out, err := exec.CommandContext(ctx, "gh", "auth", "token", "--hostname", "github.com").Output()
 	if err != nil {
-		return "", errors.New("GitHub is not signed in: run `gh auth login`")
+		return "", &runtime.Lack{What: runtime.NotSignedIn, Text: "GitHub is not signed in: run `gh auth login`"}
 	}
 	g.val, g.read = strings.TrimSpace(string(out)), time.Now()
 	return g.val, nil
