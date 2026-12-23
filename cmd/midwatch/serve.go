@@ -24,6 +24,7 @@ import (
 )
 
 func serve(ctx context.Context, dir home.Dir) error {
+	programVersion := currentVersion()
 	if err := dir.Make(); err != nil {
 		return err
 	}
@@ -81,7 +82,7 @@ func serve(ctx context.Context, dir home.Dir) error {
 	if err := e.Declare(); err != nil {
 		return err
 	}
-	srv := &api.Server{Engine: e, Home: dir, Version: version,
+	srv := &api.Server{Engine: e, Home: dir, Version: programVersion,
 		Checks: func(ctx context.Context) []api.Check { return checks(ctx, e, gh) },
 		Providers: func() (have []string) {
 			for _, p := range engine.Providers {
@@ -105,7 +106,7 @@ func serve(ctx context.Context, dir home.Dir) error {
 	if err := e.Recover(); err != nil {
 		return err
 	}
-	log.Info("on watch", "version", version, "home", string(dir))
+	log.Info("on watch", "version", programVersion, "home", string(dir))
 	if err := e.Run(ctx); err != nil {
 		return err
 	}
