@@ -13,7 +13,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/updater"
@@ -22,6 +21,7 @@ import (
 	"github.com/saltbo/midwatch/internal/api"
 	"github.com/saltbo/midwatch/internal/desktop"
 	"github.com/saltbo/midwatch/internal/home"
+	"github.com/saltbo/midwatch/internal/launch"
 )
 
 //go:embed tray.png
@@ -72,6 +72,9 @@ func (m *shell) ready() {
 	a := desktop.New(core{m.dir}, lang)
 	m.app = a
 	a.Repair = m.startCore
+	a.Run = func() launch.Run { return launch.Read(m.dir.Launch()) }
+	a.Explain = func(err error) launch.Failure { return launch.Explain(string(m.dir), err) }
+	a.Folder, a.Log = string(m.dir), m.dir.Log()
 	a.SaveLanguage = func(l string) {
 		if err := errors.Join(m.dir.Make(), os.WriteFile(saved, []byte(l), 0o600)); err != nil {
 			log.Print(err)
@@ -165,45 +168,53 @@ func (c core) Call(ctx context.Context, op string, args, into any) error {
 	return cl.Call(ctx, op, args, into)
 }
 
-// startCore puts the core this app came with in the data directory, where
-// moving or updating the app does not pull it from under the watch, and has
-// the system run it.
+// startCore has the system run the core this app came with.
 func (m *shell) startCore(ctx context.Context) error {
 	// The system runs one core, that of the user's own data. Any other is
 	// someone trying things out, and runs only while they do.
 	if !mygo.App.IsPackaged() || os.Getenv("MIDWATCH_HOME") != "" {
-		return errors.New("start the core with: midwatch serve")
+		return desktop.ErrByHand
 	}
 	res, err := mygo.App.Path(mygo.PathResources)
 	if err != nil {
 		return err
 	}
-	b, err := os.ReadFile(filepath.Join(res, "bin", "midwatch"))
+	return install(ctx, filepath.Join(res, "bin", "midwatch"), m.dir, func(ctx context.Context, bin string, args ...string) ([]byte, error) {
+		return exec.CommandContext(ctx, bin, args...).CombinedOutput()
+	})
+}
+
+// install puts a core in the data directory, where moving or updating the app
+// does not pull it from under the watch, and makes it the system's service.
+func install(ctx context.Context, from string, dir home.Dir, run func(ctx context.Context, bin string, args ...string) ([]byte, error)) error {
+	b, err := os.ReadFile(from)
 	if err != nil {
 		return err
 	}
-	bin := filepath.Join(string(m.dir), "bin", "midwatch")
+	bin := filepath.Join(string(dir), "bin", "midwatch")
 	if old, err := os.ReadFile(bin); err != nil || !bytes.Equal(old, b) {
 		if err := os.MkdirAll(filepath.Dir(bin), 0o700); err != nil {
 			return err
 		}
 		if err := os.WriteFile(bin+".new", b, 0o700); err != nil {
-			return err
+			return errors.Join(err, ignoreMissing(os.Remove(bin+".new")))
 		}
 		if err := os.Rename(bin+".new", bin); err != nil {
 			return err
 		}
 	}
-	cmd := exec.CommandContext(ctx, bin, "service", "install")
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("the core could not be started: %s", strings.TrimSpace(string(out)))
-	}
-	// It listens a moment after it started.
-	for range 20 {
-		if err := (core{m.dir}).Call(ctx, "ping", nil, nil); err == nil {
-			return nil
+	if out, err := run(ctx, bin, "service", "install"); err != nil {
+		if said := strings.TrimSpace(string(out)); said != "" {
+			return errors.New(said)
 		}
-		time.Sleep(250 * time.Millisecond)
+		return err
 	}
-	return errors.New("the core started and does not answer; its log is " + m.dir.Log())
+	return nil
+}
+
+func ignoreMissing(err error) error {
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
 }

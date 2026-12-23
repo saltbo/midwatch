@@ -57,9 +57,15 @@ func (a *App) window() {
 func (a *App) starting() {
 	ui.Column().Style(fill, s.Align(s.Center), s.Justify(s.Center), s.Gap(12)).Children(func() {
 		ui.Icon(wheelIcon).Style(s.Width(44), s.Height(44), s.TextColor(calm))
-		ui.Text(a.t("Coming on watch…", "正在上岗…")).Style(strong)
-		ui.Show(func() bool { return a.Trouble.Get() != "" }, func() {
-			ui.Text(a.Trouble).Selectable().Style(muted, s.MaxWidth(520), s.TextAlign(s.Center))
+		ui.Dynamic(func() {
+			t := a.Trouble.Get()
+			if !t.bad() {
+				ui.Text(a.t("Coming on watch…", "正在上岗…")).Style(strong)
+				return
+			}
+			head, text, detail := a.says(t)
+			ui.Text(head).Style(strong, s.MaxWidth(520), s.TextAlign(s.Center))
+			a.more(text, detail, s.Of(s.MaxWidth(520), s.TextAlign(s.Center)))
 			ui.Button(a.t("Start it again", "重新启动")).OnClick(a.repair)
 		})
 	})
@@ -71,7 +77,7 @@ func (a *App) watch() {
 		ui.Box().Style(s.Width(1), s.Height(s.Fill), s.Background(s.Palette.Border))
 		ui.Column().Style(grow, s.Height(s.Fill)).Children(func() {
 			ui.Box().Style(s.Height(28), s.Width(s.Fill)).DragWindow()
-			ui.Show(func() bool { return a.Trouble.Get() != "" }, a.troubled)
+			a.troubled()
 			ui.Dynamic(func() {
 				p := a.Page.Get()
 				ui.Untrack(func() bool { a.page(p); return true })
@@ -81,16 +87,6 @@ func (a *App) watch() {
 	a.jobDialog()
 	a.addProjectDialog()
 	a.addFleetDialog()
-}
-
-func (a *App) troubled() {
-	ui.Row().Style(bar, s.Padding(8, 28), s.Width(s.Fill)).Children(func() {
-		ui.Icon(warnIcon).Style(s.TextColor(lantern))
-		ui.Text(func() string {
-			return a.t("Midwatch's core does not answer: ", "Midwatch 后台没有响应：") + a.Trouble.Get()
-		}).Style(grow, muted)
-		ui.Button(a.t("Start it again", "重新启动")).OnClick(a.repair)
-	})
 }
 
 func (a *App) page(p string) {
@@ -198,13 +194,4 @@ func (a *App) summary(st *api.State) string {
 		return fmt.Sprintf(a.t("%d agents at work", "%d 个智能体在干活"), running)
 	}
 	return a.t("On watch, all quiet", "值守中，一切安静")
-}
-
-func (a *App) repair() {
-	go func() {
-		err := a.Repair(a.background())
-		if err != nil {
-			a.Post(func() { a.toast(err.Error(), true) })
-		}
-	}()
 }

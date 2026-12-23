@@ -16,6 +16,7 @@ import (
 	"github.com/saltbo/midwatch/internal/api"
 	"github.com/saltbo/midwatch/internal/engine"
 	"github.com/saltbo/midwatch/internal/home"
+	"github.com/saltbo/midwatch/internal/launch"
 	"github.com/saltbo/midwatch/internal/plugin"
 	"github.com/saltbo/midwatch/internal/quota"
 	"github.com/saltbo/midwatch/internal/runtime"
@@ -23,11 +24,23 @@ import (
 	"github.com/saltbo/midwatch/plugins"
 )
 
-func serve(ctx context.Context, dir home.Dir) error {
+func serve(ctx context.Context, dir home.Dir) (err error) {
 	programVersion := currentVersion()
 	if err := dir.Make(); err != nil {
 		return err
 	}
+	record, asked := launch.Begin(dir.Launch()), ctx
+	defer func() {
+		if p := recover(); p != nil {
+			record.Fail(launch.Failure{Error: fmt.Sprint("panic: ", p)})
+			panic(p)
+		}
+		if err == nil || asked.Err() != nil {
+			record.Stop()
+		} else {
+			record.Fail(launch.Explain(string(dir), err))
+		}
+	}()
 	bounded := newBoundedLog(os.Stderr, dir.Log(), maxLogSize)
 	_ = bounded.Trim()
 	logCtx, stopLog := context.WithCancel(ctx)
@@ -40,12 +53,14 @@ func serve(ctx context.Context, dir home.Dir) error {
 		stopLog()
 		<-doneLog
 	}()
-	usePath(ctx)
+	// The database comes before the user's shell, which can take seconds: a core
+	// that cannot start for its sake says so at once, each time it is tried.
 	db, err := store.Open(dir.DB())
 	if err != nil {
 		return err
 	}
 	defer db.Close()
+	usePath(ctx)
 	self, err := os.Executable()
 	if err != nil {
 		return err
@@ -107,6 +122,7 @@ func serve(ctx context.Context, dir home.Dir) error {
 	if err := e.Recover(); err != nil {
 		return err
 	}
+	record.Up()
 	log.Info("on watch", "version", programVersion, "home", string(dir))
 	if err := e.Run(ctx); err != nil {
 		return err
