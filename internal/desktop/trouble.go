@@ -82,7 +82,7 @@ func (o *outage) judge(now time.Time, run launch.Run, call error, explain func(e
 		switch {
 		case age > slowTime:
 			o.shown = Trouble{Kind: slow}
-		case age > youngTime || !o.shown.bad():
+		case age > youngTime || age < 0 || !o.shown.bad(): // below 0 the clock was set back
 			o.shown = Trouble{Kind: starting}
 		}
 		return o.shown, false
@@ -103,6 +103,9 @@ func (o *outage) judge(now time.Time, run launch.Run, call error, explain func(e
 		return o.show(Trouble{lost, launch.Failure{Error: call.Error()}})
 	case o.repairs > 0 && o.err == nil && now.Sub(o.repaired) < repairTime:
 		return o.wait()
+	case o.repairs > 0 && o.err == nil && o.guess(explain).Reason != "":
+		// Starting it once more does not help, and the core could not say so.
+		return o.show(Trouble{failed, o.guess(explain)})
 	case o.repairs < maxRepairs:
 		return o.shown, true
 	case o.err != nil:
@@ -147,6 +150,10 @@ func (o *outage) repair(ctx context.Context, a *App) {
 	o.err = a.Repair(ctx)
 	o.repairs++
 	o.repaired, o.silent = a.now(), nil
+	select { // a click meanwhile wanted what was just done
+	case <-a.again:
+	default:
+	}
 	if t := o.unstarted(a.Explain); o.err != nil && (t.Kind == byHand || t.Reason != "") {
 		o.repairs = maxRepairs
 	}
@@ -255,7 +262,7 @@ func (a *App) says(t Trouble) (head, text, detail string) {
 		return a.t("Midwatch's core is starting…", "Midwatch 后台正在启动…"), "", ""
 	case slow:
 		return a.t("Midwatch's core is still starting", "Midwatch 后台还在启动"),
-			a.t("It takes longer than usual. After an update, it can need some minutes for the database.", "这次比平时久。刚更新过的话，整理数据库可能要几分钟。"), log
+			a.t("It takes longer than usual. After an update, it can need some minutes for the database, and starting it again begins anew.", "这次比平时久。刚更新过的话，整理数据库可能要几分钟，重新启动会从头再来。"), log
 	case byHand:
 		return a.t("Midwatch's core is not running", "Midwatch 后台没有运行"),
 			a.t("This app does not start it by itself. In Terminal, run midwatch serve.", "这个应用不会自己启动它。在终端里运行 midwatch serve。"), ""

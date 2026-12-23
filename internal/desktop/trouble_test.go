@@ -221,7 +221,17 @@ func TestJudge(t *testing.T) {
 		}},
 		{"nothing helps, and the core is silent", outage{repairs: maxRepairs, repaired: at(0)}, noRoom, []step{
 			{5, launch.Run{}, down, calm, false},
-			{16, launch.Run{}, down, Trouble{lost, launch.Failure{Reason: launch.Write, Cause: launch.Full}}, false},
+			{16, launch.Run{}, down, Trouble{failed, launch.Failure{Reason: launch.Write, Cause: launch.Full}}, false},
+		}},
+		{"the disk is so full that no record could be made", outage{repairs: 1, repaired: at(0)}, noRoom, []step{
+			{5, launch.Run{}, down, calm, false},
+			{16, launch.Run{}, down, Trouble{failed, launch.Failure{Reason: launch.Write, Cause: launch.Full}}, false},
+		}},
+		{"nothing is found out", outage{repairs: maxRepairs, repaired: at(0)}, fine, []step{
+			{16, launch.Run{}, down, Trouble{Kind: lost}, false},
+		}},
+		{"a clock that was set back", outage{repairs: 1, repaired: at(0), shown: Trouble{failed, full}}, fine, []step{
+			{1, run("b", launch.Starting, 3600, launch.Failure{}), down, calm, false},
 		}},
 	} {
 		o := x.o

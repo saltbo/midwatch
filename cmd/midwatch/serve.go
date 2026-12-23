@@ -31,6 +31,10 @@ func serve(ctx context.Context, dir home.Dir) (err error) {
 	}
 	record, asked := launch.Begin(dir.Launch()), ctx
 	defer func() {
+		if p := recover(); p != nil {
+			record.Fail(launch.Failure{Error: fmt.Sprint("panic: ", p)})
+			panic(p)
+		}
 		if err == nil || asked.Err() != nil {
 			record.Stop()
 		} else {
