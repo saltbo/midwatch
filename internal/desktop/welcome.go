@@ -16,6 +16,12 @@ import (
 func (a *App) welcome() {
 	repos, goal := a.draft("welcome/repos"), a.draft("welcome/goal")
 	busy := ui.NewSignal(false)
+	legacy := look(a, func(st *api.State) string {
+		if len(st.Fleets) == 0 {
+			return st.LegacyDB
+		}
+		return ""
+	})
 	ready := look(a, func(st *api.State) bool {
 		for _, c := range st.Checks {
 			if c.Error != "" {
@@ -41,9 +47,13 @@ func (a *App) welcome() {
 			a.ask("project.new", map[string]any{"fleet": f.ID, "name": name, "goal": strings.TrimSpace(goal.Peek()), "connect": targets(slugs)}, nil, func(err error) {
 				a.Open(fmt.Sprintf("chat/%d", f.ID))
 				if err != nil { // the fleet is there; its project can be added again
+					a.draft("project/repos").Set(repos.Peek())
+					a.draft("project/goal").Set(goal.Peek())
 					a.adding.Set(f.ID)
 					fail(err)
 				}
+				repos.Set("")
+				goal.Set("")
 			})
 		})
 	}
@@ -57,8 +67,17 @@ func (a *App) welcome() {
 					ui.Text(a.t("A captain watches your repositories, decides what is worth doing, and has agents do it to the end: fix, merge, release and check that it works. It asks you when it is truly unsure.",
 						"舰长会盯着你的仓库，自己判断什么值得做，安排智能体一件件做到底：修好、合并、发布、确认真的好了。拿不准的才来问你。")).Style(s.TextColor(s.Palette.TextMuted))
 				})
+				ui.Show(func() bool { return legacy.Get() != "" }, func() {
+					ui.Column().Style(card).Children(func() {
+						ui.Text(a.t("Your previous data is still here", "你以前的数据还在这里")).Style(heading)
+						ui.Text(func() string {
+							return fmt.Sprintf(a.t("This version does not read data from 0.1, so you need to create a new fleet. Nothing was deleted; the old database is at %s.", "这个版本不读取 0.1 的数据，所以需要重新建舰队。旧数据没有删除，旧数据库在 %s。"), legacy.Get())
+						}).Style(s.TextColor(s.Palette.TextMuted))
+					})
+				})
 				ui.Column().Style(card).Children(func() {
 					ui.Text(a.t("1. What this Mac needs", "1. 这台 Mac 需要")).Style(heading)
+					a.runsWith(a.t("T3 Code lets you open any session and watch. With Claude Code alone, you can do without it.", "T3 Code 能让你打开任何一个会话看。只用 Claude Code 的话，可以不装它。"))
 					a.checks()
 				})
 				ui.Column().Style(card, s.Gap(14)).Children(func() {

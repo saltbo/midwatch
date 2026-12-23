@@ -29,6 +29,7 @@ type State struct {
 	Runtime  string          `json:"runtime"`
 	Runtimes []string        `json:"runtimes"`
 	Checks   []Check         `json:"checks"`
+	LegacyDB string          `json:"legacy_db,omitempty"`
 	Accounts []store.Account `json:"accounts"`
 	Fleets   []Fleet         `json:"fleets"`
 }

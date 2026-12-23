@@ -26,7 +26,7 @@ Midwatch 用你已经付费的编程智能体，替你维护开源项目。它�
 
 - [GitHub CLI](https://cli.github.com)，已登录：`gh auth login`
 - Claude Code 或 Codex，最好两个都有，已登录
-- [T3 Code](https://t3.codes)，会话跑在它里面，你可以随时打开任何一个看。只用 Claude Code 的话可以不装，在设置里选 Claude Code 即可。
+- [T3 Code](https://t3.codes)，会话跑在它里面，你可以随时打开任何一个看。只用 Claude Code 的话可以不装：在首次打开页上改选 Claude Code，以后也能在设置里改。
 
 从 [Releases](https://github.com/saltbo/midwatch/releases) 下载安装包，打开 Midwatch，填上第一个仓库。应用会装一个后台服务 `dev.midwatch.core`，关掉应用它也继续值守。Mac 需要保持唤醒。
 
