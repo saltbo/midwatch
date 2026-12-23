@@ -82,6 +82,9 @@
         "published": { "type": "time" },
         "notes": { "type": "blob" },
         "url": { "type": "string" }
+      },
+      "events": {
+        "published": {}
       }
     }
   }
