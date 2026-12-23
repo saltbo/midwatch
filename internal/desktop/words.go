@@ -67,48 +67,68 @@ func (a *App) subject(st *api.State, m api.Mail) string {
 	return m.Subject
 }
 
+// quotaSubject says which of the changes to an account a mail is about. What
+// the account did not tell is left out.
 func (a *App) quotaSubject(p string, d map[string]any) string {
 	change, _ := d["change"].(string)
 	window, _ := d["window"].(string)
-	used, _ := d["used"].(float64)
-	reset, _ := d["resets"].(string)
-	when := reset
-	if t, err := time.Parse(time.RFC3339, reset); err == nil {
-		when = t.Local().Format("Jan 2 15:04")
+	// The window's name, as it stands between the words around it.
+	en, zh := window, " "+window+" "
+	switch window {
+	case "7d":
+		en, zh = "week", "周"
+	case "5h":
+		en, zh = "5-hour", " 5 小时"
 	}
-	name := provider(p)
+	label := a.t(en, zh)
+	used, _ := d["used"].(float64)
+	level := fmt.Sprintf(a.t("%.0f%% used", "已用 %.0f%%"), used)
+	next := ""
+	reset, _ := d["resets"].(string)
+	if t, err := time.Parse(time.RFC3339, reset); err == nil {
+		next = a.t(", next reset ", "，下次重置 ") + t.Local().Format(a.t("Jan 2 15:04", "1月2日 15:04"))
+	}
+	// A change of the whole account names the window it is measured by.
+	measure := ""
 	if window != "" {
-		label := map[string][2]string{"7d": {"week", "周"}, "5h": {"5-hour", "5 小时"}}[window]
-		if label[0] == "" {
-			label = [2]string{window, window}
+		// In Chinese a plan's name has its colon before this already.
+		sep := a.t(": ", "：")
+		if change == "plan" {
+			sep = a.t(": ", "，")
 		}
-		switch change {
-		case "plan":
-			plan, _ := d["plan"].(string)
-			return fmt.Sprintf(a.t("%s's plan changed to %s: %s%% used, next reset %s", "%s 的套餐变了：%s，已用 %.0f%%，下次重置 %s"), name, plan, used, when)
-		case "cards":
-			cards, _ := d["cards"].(float64)
-			return fmt.Sprintf(a.t("%s has %d reset cards: %.0f%% used, next reset %s", "%s 多了 %d 张重置卡：已用 %.0f%%，下次重置 %s"), name, int(cards), used, when)
-		case "early_reset":
-			from, _ := d["from_used"].(float64)
-			return fmt.Sprintf(a.t("%s's %s limit reset early: %.0f%% used, next reset %s (was %.0f%%)", "%s 的%s额度提前重置：已用 %.0f%%，下次重置 %s（原来 %.0f%%）"), name, label[0], used, when, from)
-		case "reset":
-			return fmt.Sprintf(a.t("%s's %s limit started again: %.0f%% used, next reset %s", "%s 的%s额度到期重新开始：已用 %.0f%%，下次重置 %s"), name, label[0], used, when)
-		case "reset_time":
-			return fmt.Sprintf(a.t("%s's %s limit reset time changed: %.0f%% used, next reset %s", "%s 的%s额度重置时间变了：已用 %.0f%%，下次重置 %s"), name, label[0], used, when)
-		case "nearly_used":
-			return fmt.Sprintf(a.t("%s's %s limit is nearly used up: %.0f%% used, next reset %s", "%s 的%s额度快用完：已用 %.0f%%，下次重置 %s"), name, label[0], used, when)
-		}
+		measure = sep + strings.TrimSpace(fmt.Sprintf(a.t("%s limit ", "%s额度"), label)) + a.t(" ", "") + level + next
 	}
 	switch change {
 	case "plan":
-		plan, _ := d["plan"].(string)
-		return fmt.Sprintf(a.t("%s's plan changed to %s", "%s 的套餐变了：%s"), name, plan)
+		if plan, _ := d["plan"].(string); plan != "" {
+			return fmt.Sprintf(a.t("%s's plan changed to %s", "%s 的套餐变了：%s"), p, plan) + measure
+		}
+		return fmt.Sprintf(a.t("%s's plan changed", "%s 的套餐变了"), p) + measure
 	case "cards":
-		cards, _ := d["cards"].(float64)
-		return fmt.Sprintf(a.t("%s has %d reset cards", "%s 多了 %d 张重置卡"), name, int(cards))
+		n, _ := d["cards"].(float64)
+		if n == 1 {
+			return fmt.Sprintf(a.t("%s has 1 reset card", "%s 现在有 1 张重置卡"), p) + measure
+		}
+		return fmt.Sprintf(a.t("%s has %d reset cards", "%s 现在有 %d 张重置卡"), p, int(n)) + measure
 	}
-	return a.t(p+" quota changed", name+" 的额度有变化")
+	if window != "" {
+		of := func(en, zh string) string { return fmt.Sprintf(a.t(en, zh), p, label) }
+		switch change {
+		case "early_reset":
+			from, _ := d["from_used"].(float64)
+			return of("%s's %s limit reset early: ", "%s 的%s额度提前重置：") + level + fmt.Sprintf(a.t(" (was %.0f%%)", "（原来 %.0f%%）"), from) + next
+		case "reset":
+			return of("%s's %s limit started again: ", "%s 的%s额度到期重新开始：") + level + next
+		case "reset_time":
+			if next == "" {
+				next = a.t(", no new reset time given", "，没有给新的时间")
+			}
+			return of("%s's %s limit reset time changed: ", "%s 的%s额度重置时间变了：") + level + next
+		case "nearly_used":
+			return of("%s's %s limit is nearly used up: ", "%s 的%s额度快用完：") + level + next
+		}
+	}
+	return fmt.Sprintf(a.t("%s quota changed", "%s 的额度有变化"), p)
 }
 
 // thread says what happened to an issue or a pull request, or nothing when it
