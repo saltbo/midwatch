@@ -6,15 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"slices"
 	"strings"
 	"time"
 
 	"github.com/saltbo/midwatch/internal/store"
 )
-
-// Providers are the providers whose accounts Midwatch knows.
-var Providers = []string{"claude", "codex"}
 
 // stepQuota reads the accounts, charges the fleets for what their sessions
 // used, and tells the captains when the ground shifted.
@@ -43,7 +39,7 @@ func (e *Engine) stepQuota(ctx context.Context) error {
 		errs = append(errs, e.Store.SaveAccount(now), e.charge(p, old, now))
 		if oldErr == nil {
 			for _, news := range shifts(old, now, time.Now()) {
-				errs = append(errs, e.tellAll(news))
+				errs = append(errs, e.quotaNews(p, news))
 			}
 		}
 	}
@@ -70,7 +66,7 @@ func (e *Engine) charge(provider string, old, now store.Account) error {
 	if used == 0 {
 		return nil
 	}
-	ran, err := store.Find[store.Session](e.Store, "WHERE provider = ? AND (status = ? OR ended > ?)", provider, store.SessionRunning, old.Read)
+	ran, err := store.Find[store.Session](e.Store, "WHERE model LIKE ? AND (status = ? OR ended > ?)", provider+"/%", store.SessionRunning, old.Read)
 	if err != nil || len(ran) == 0 {
 		return err
 	}
@@ -92,7 +88,7 @@ func shifts(old, now store.Account, at time.Time) []string {
 		out = append(out, fmt.Sprintf("%s's plan changed from %s to %s.", name, old.Plan, now.Plan))
 	}
 	if now.Cards > old.Cards {
-		out = append(out, fmt.Sprintf("Your owner has %s. Each makes %s's limits start again at once. With their approval one can be used, which pays off when a limit is nearly used up and its reset is far away.", cards(now), name))
+		out = append(out, fmt.Sprintf("Your owner has %s. Each makes %s's limits start again at once, which pays off when a limit is nearly used up and its reset is far away: `mw card` uses one.", cards(now), name))
 	}
 	for _, w := range now.Windows {
 		was, ok := old.Window(w.Name)
@@ -124,50 +120,49 @@ func cards(a store.Account) string {
 	return out
 }
 
-// Card asks the user to spend a reset card. That is never done unasked: a
-// card is theirs, and cannot be had back.
-func (e *Engine) Card(ctx context.Context, fleetID int64, project, provider, reason string) error {
-	p, err := e.Project(fleetID, project)
-	if err != nil {
-		return err
-	}
-	if reason == "" {
-		return errors.New("say what the owner gains by using it now")
-	}
-	a, err := store.One[store.Account](e.Store, "WHERE provider = ?", provider)
-	if err != nil && !errors.Is(err, store.ErrNotFound) {
-		return err
-	}
-	if a.Cards == 0 {
-		return fmt.Errorf("there is no reset card for %q", provider)
-	}
-	return e.hold(ctx, "card/"+provider, func() error {
-		_, err := store.One[store.Approval](e.Store, "WHERE kind = ? AND status = ? AND title LIKE ?", store.ApproveCard, store.Pending, title(provider)+"%")
-		if err == nil {
-			return errors.New("the owner is asked already")
-		}
-		if !errors.Is(err, store.ErrNotFound) {
-			return err
-		}
-		f, err := store.Get[store.Fleet](e.Store, fleetID)
+// quotaNews posts what changed to every fleet that works.
+func (e *Engine) quotaNews(provider, news string) error {
+	return e.Store.Tx(func(tx *store.Store) error {
+		fleets, err := store.Find[store.Fleet](tx, "WHERE paused = 0")
 		if err != nil {
 			return err
 		}
-		return store.Insert(e.Store, &store.Approval{
-			ProjectID: p.ID, Kind: store.ApproveCard, Title: title(provider) + say(f, ": use a reset card", "：用掉一张重置卡"), Detail: reason,
-			Payload: map[string]any{"provider": provider, "key": rand.Text()}, Status: store.Pending, Created: store.Now(),
-		})
+		for _, f := range fleets {
+			if _, _, err := tx.Commit(store.Scope{Fleet: f.ID}, store.Actor{Name: "quota"}, store.Put{
+				Type: "core/quota", Key: provider, Patch: map[string]any{"provider": provider}, Event: "shifted", Payload: map[string]any{"news": news}, Mail: news,
+			}); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 }
 
-// useCard spends the card, and has the account read again at once.
-func (e *Engine) useCard(ctx context.Context, payload map[string]any) error {
-	provider, _ := payload["provider"].(string)
-	key, _ := payload["key"].(string)
-	if err := e.UseCard(ctx, provider, key); err != nil {
-		return err
-	}
-	return e.Store.SetSetting("quota.read", "")
+// Card spends a reset card, and has the account read again at once.
+func (e *Engine) Card(ctx context.Context, provider string) error {
+	return e.hold(ctx, "card/"+provider, func() error {
+		a, err := store.One[store.Account](e.Store, "WHERE provider = ?", provider)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return err
+		}
+		if a.Cards == 0 {
+			return fmt.Errorf("there is no reset card for %q", provider)
+		}
+		// The key stays until the card is spent, so a call that broke off and is
+		// made again spends no second one.
+		key := "card." + provider
+		id := e.Store.Setting(key)
+		if id == "" {
+			id = rand.Text()
+			if err := e.Store.SetSetting(key, id); err != nil {
+				return err
+			}
+		}
+		if err := e.UseCard(ctx, provider, id); err != nil {
+			return err
+		}
+		return errors.Join(e.Store.SetSetting(key, ""), e.Store.SetSetting("quota.read", ""))
+	})
 }
 
 func title(s string) string {
@@ -216,52 +211,49 @@ func fresh(w store.Window) bool {
 	return err != nil || time.Now().Before(t)
 }
 
-// errNoRoom is returned while no provider may take a session, as a noRoom that
-// says why.
-var errNoRoom = errors.New("no quota")
-
-type noRoom string
-
-func (n noRoom) Error() string        { return string(n) }
-func (n noRoom) Is(target error) bool { return target == errNoRoom }
-
-// pick chooses the model for a session: the first provider of order that has
-// room, one other than avoid when there is a choice.
-func (e *Engine) pick(f store.Fleet, kind string, order []string, avoid string) (store.Model, error) {
+// pick returns the first model that may be used now, or why none may.
+func (e *Engine) pick(f store.Fleet, list []store.Model) (store.Model, string, error) {
 	r, err := e.Runtime()
 	if err != nil {
-		return store.Model{}, err
+		return store.Model{}, "", err
 	}
 	var why []string
-	var second string
-	for _, p := range order {
-		if !slices.Contains(r.Providers(), p) {
+	for _, m := range list {
+		if !r.Runs(m.Provider) {
+			why = append(why, fmt.Sprintf("%s has no provider %q", r.Name(), m.Provider))
 			continue
 		}
-		ok, no, err := e.room(f, p)
+		ok, no, err := e.room(f, m.Provider)
 		if err != nil {
-			return store.Model{}, err
+			return store.Model{}, "", err
 		}
-		switch {
-		case !ok:
-			why = append(why, no)
-		case p == avoid:
-			second = p
-		default:
-			return e.model(p, kind), nil
+		if ok {
+			return m, "", nil
 		}
+		why = append(why, no)
 	}
-	if second != "" {
-		return e.model(second, kind), nil
-	}
-	if len(why) == 0 {
-		why = []string{fmt.Sprintf("%s runs none of %s", r.Name(), strings.Join(order, ", "))}
-	}
-	return store.Model{}, noRoom(strings.Join(why, "; "))
+	return store.Model{}, strings.Join(why, "; "), nil
 }
 
 // limited reports whether a failure says that a limit was reached.
 func limited(msg string) bool {
 	m := strings.ToLower(msg)
 	return strings.Contains(m, "usage limit") || strings.Contains(m, "rate limit") || strings.Contains(m, "hit your limit") || strings.Contains(m, "usage_limit")
+}
+
+// SetShare sets how much of a provider's week a fleet may use.
+func (e *Engine) SetShare(fleetID int64, provider string, share int) error {
+	if share < 0 || share > 100 {
+		return errors.New("a share is 0 to 100")
+	}
+	return e.Store.Exec(`INSERT INTO allotments (fleet_id, provider, share) VALUES (?, ?, ?)
+		ON CONFLICT (fleet_id, provider) DO UPDATE SET share = excluded.share`, fleetID, provider, share)
+}
+
+// SetReserve sets how much of a provider's week is kept for the user.
+func (e *Engine) SetReserve(provider string, reserve int) error {
+	if reserve < 0 || reserve > 100 {
+		return errors.New("a reserve is 0 to 100")
+	}
+	return e.Store.Exec("UPDATE accounts SET reserve = ? WHERE provider = ?", reserve, provider)
 }

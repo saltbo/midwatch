@@ -1,10 +1,88 @@
 {
   "name": "github",
-  "version": "1.0.0",
-  "description": "Issues, pull requests and failed trunk runs of a GitHub repository.",
+  "version": "2.0.0",
+  "description": "Issues, pull requests, workflows of the trunk, and releases of a GitHub repository.",
+  "target": "owner/name",
   "hosts": ["api.github.com"],
   "auth": { "api.github.com": "github" },
-  "actions": [
-    "repo", "comment", "close_issue", "create_pull", "pull", "merge", "close_pull", "release", "latest_release"
-  ]
+  "types": {
+    "issue": {
+      "fields": {
+        "number": { "type": "int", "required": true },
+        "title": { "type": "string", "required": true },
+        "state": { "type": "enum", "values": ["open", "closed"], "required": true },
+        "reason": { "type": "string" },
+        "author": { "type": "string" },
+        "standing": { "type": "string" },
+        "labels": { "type": "string[]" },
+        "milestone": { "type": "string" },
+        "body": { "type": "blob" },
+        "url": { "type": "string" },
+        "opened": { "type": "time" },
+        "last_comment": { "type": "int" }
+      },
+      "events": {
+        "opened": {},
+        "edited": {},
+        "commented": { "author": { "type": "string", "required": true }, "standing": { "type": "string" }, "body": { "type": "blob" }, "url": { "type": "string" }, "ours": { "type": "bool" } },
+        "closed": {},
+        "reopened": {}
+      }
+    },
+    "pull": {
+      "fields": {
+        "number": { "type": "int", "required": true },
+        "title": { "type": "string", "required": true },
+        "state": { "type": "enum", "values": ["open", "closed", "merged"], "required": true },
+        "draft": { "type": "bool" },
+        "ours": { "type": "bool" },
+        "author": { "type": "string" },
+        "standing": { "type": "string" },
+        "labels": { "type": "string[]" },
+        "milestone": { "type": "string" },
+        "body": { "type": "blob" },
+        "url": { "type": "string" },
+        "branch": { "type": "string" },
+        "base": { "type": "string" },
+        "head": { "type": "string" },
+        "opened": { "type": "time" },
+        "last_comment": { "type": "int" },
+        "last_review": { "type": "int" }
+      },
+      "events": {
+        "opened": {},
+        "edited": {},
+        "pushed": { "head": { "type": "string" } },
+        "commented": { "author": { "type": "string", "required": true }, "standing": { "type": "string" }, "body": { "type": "blob" }, "url": { "type": "string" }, "ours": { "type": "bool" } },
+        "reviewed": { "author": { "type": "string", "required": true }, "verdict": { "type": "string" }, "body": { "type": "blob" }, "url": { "type": "string" } },
+        "merged": {},
+        "closed": {},
+        "reopened": {}
+      }
+    },
+    "workflow": {
+      "fields": {
+        "name": { "type": "string", "required": true },
+        "state": { "type": "enum", "values": ["passing", "failing"], "required": true },
+        "run": { "type": "int" },
+        "commit": { "type": "string" },
+        "commit_title": { "type": "string" },
+        "url": { "type": "string" }
+      },
+      "events": {
+        "failed": { "run": { "type": "int" }, "commit": { "type": "string" }, "trigger": { "type": "string" } },
+        "recovered": {}
+      }
+    },
+    "release": {
+      "fields": {
+        "tag": { "type": "string", "required": true },
+        "name": { "type": "string" },
+        "prerelease": { "type": "bool" },
+        "published": { "type": "time" },
+        "notes": { "type": "blob" },
+        "url": { "type": "string" }
+      }
+    }
+  }
 }

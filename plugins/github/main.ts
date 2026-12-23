@@ -1,184 +1,163 @@
-// Watches a GitHub repository and acts on it. It only reports and does what it
-// is asked: whether an event matters, or an action is allowed, is decided by
-// Midwatch.
+// Watches a GitHub repository: how its issues, pull requests, trunk workflows
+// and releases stand, and what people said. It judges nothing. What it reports
+// again unchanged leaves no trace in the core, so it may look back freely.
 
 const API = "https://api.github.com";
 
-// Marks what Midwatch wrote, so that it never reacts to itself.
+// Marks what Midwatch's agents wrote, which is news to nobody.
 const MARK = "<!-- midwatch -->";
 
 type Json = any;
-interface Event {
-  key: string; fingerprint: string; kind: string;
-  title: string; url: string; author: string; body: string;
+interface Put {
+  type: string; key: string; patch?: Json; event?: string; payload?: Json;
+  mail?: string; // the subject, for what somebody should look at
 }
 
-async function gh(path: string, method = "GET", body?: Json, accept404 = false): Promise<Json> {
-  const res = await fetch(API + path, {
-    method,
-    headers: { Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28", "Content-Type": "application/json" },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
-  if (res.status === 404 && accept404) return null;
+declare const host: { known(args: string): string };
+const known = (type: string, key: string): Json => JSON.parse(host.known(JSON.stringify([type, key])));
+
+async function gh(path: string): Promise<Json> {
+  const res = await fetch(API + path, { headers: { Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28" } });
   const text = await res.text();
   if (!res.ok) {
     let msg = text.slice(0, 300);
-    try {
-      const j = JSON.parse(text);
-      msg = [j.message, ...(j.errors ?? []).map((e: Json) => e.message ?? e.code)].filter(Boolean).join("; ");
-    } catch { /* not JSON */ }
-    throw new Error(`GitHub ${method} ${path}: ${res.status} ${msg}`);
+    try { msg = JSON.parse(text).message; } catch { /* not JSON */ }
+    throw new Error(`GitHub ${path}: ${res.status} ${msg}`);
   }
-  return text ? JSON.parse(text) : null;
+  return JSON.parse(text);
 }
 
-const clip = (s: string | null, n: number): string => (s ?? "").length > n ? (s ?? "").slice(0, n) + "\n…" : s ?? "";
+const ours = (body: string | null): boolean => (body ?? "").includes(MARK);
+const short = (s: string | null, n = 900): string => (s ?? "").length > n ? (s ?? "").slice(0, n) + "…" : s ?? "";
+const day = (t: string | null): string | null => t || null;
 
-async function thread(repo: string, item: Json): Promise<Event | null> {
-  let comments: Json[] = [];
-  if (item.comments > 0) {
-    const page = Math.ceil(item.comments / 100);
-    comments = await gh(`/repos/${repo}/issues/${item.number}/comments?per_page=100&page=${page}`);
-  }
-  const theirs = comments.filter((c) => !(c.body ?? "").includes(MARK));
-  const last = theirs.at(-1);
-  const talk = theirs.slice(-8).map((c) => `--- ${c.user?.login} (${c.author_association}) on ${c.created_at}\n${clip(c.body, 2000)}`);
+export async function connect({ target }: { target: string }): Promise<Json> {
+  const slug = target.trim().replace(/^https:\/\/github\.com\//, "").replace(/(\.git)?\/?$/, "");
+  if (!/^[\w.-]+\/[\w.-]+$/.test(slug)) throw new Error(`"${target}" is not a repository: write it as owner/name`);
+  const r = await gh(`/repos/${slug}`);
   return {
-    key: `${item.pull_request ? "pull" : "issue"}/${item.number}`,
-    fingerprint: [item.title, item.body ?? "", last?.id ?? 0, last?.updated_at ?? ""].join("\u0000"),
-    kind: item.pull_request ? "pull" : "issue",
-    title: `#${item.number} ${item.title}`,
-    url: item.html_url,
-    author: `${item.user?.login} (${item.author_association})`,
-    body: [
-      `Labels: ${(item.labels ?? []).map((l: Json) => l.name).join(", ") || "none"}. Opened ${item.created_at}.`,
-      clip(item.body, 6000),
-      ...talk,
-    ].join("\n\n"),
+    target: r.full_name, trunk: r.default_branch, clone: `https://github.com/${r.full_name}.git`,
+    facts: {
+      url: r.html_url, description: r.description ?? "", private: r.private, language: r.language ?? "",
+      can_push: !!r.permissions?.push,
+      merge_methods: [r.allow_squash_merge && "squash", r.allow_merge_commit && "merge", r.allow_rebase_merge && "rebase"].filter(Boolean),
+    },
   };
 }
 
-export async function poll(ctx: { repo: string; trunk: string; cursor: string }): Promise<{ events: Event[]; cursor: string }> {
-  const { repo, trunk } = ctx;
-  // GitHub lists a change some time after it happened. Looking back is free:
-  // what is already known is dropped by its fingerprint.
-  const started = new Date(Date.now() - 600_000).toISOString();
-  const since = ctx.cursor ? `&since=${encodeURIComponent(ctx.cursor)}` : "";
-  const events: Event[] = [];
+// What was said is news once its item is known. Of an item seen for the first
+// time, only what was said since the last look is, such as a new comment on an
+// issue that was closed long ago.
+const news = (was: Json, cursor: string, at: string): boolean => !!was || (cursor !== "" && at >= cursor.slice(0, 19));
 
-  for (let page = 1; page <= 5; page++) {
-    const items: Json[] = await gh(`/repos/${repo}/issues?state=open&sort=updated&direction=desc&per_page=100&page=${page}${since}`);
-    for (const item of items) {
-      if ((item.body ?? "").includes(MARK) && item.pull_request) continue; // our own pull request
-      const e = await thread(repo, item);
-      if (e) events.push(e);
-    }
+// talk reports the comments of an item that came after the last one known.
+async function talk(repo: string, item: Json, type: string, key: string, was: Json, cursor: string): Promise<Put[]> {
+  const seen = was?.last_comment ?? 0;
+  if (!item.comments) return [];
+  const puts: Put[] = [];
+  // The oldest come first, so what is new is on the last pages.
+  for (let page = Math.ceil(item.comments / 100); page >= 1; page--) {
+    const list: Json[] = await gh(`/repos/${repo}/issues/${item.number}/comments?per_page=100&page=${page}`);
+    const fresh = list.filter((c) => c.id > seen);
+    puts.unshift(...fresh.map((c): Put => ({
+      type, key, patch: { last_comment: c.id }, event: "commented",
+      payload: { author: c.user?.login ?? "ghost", standing: c.author_association, body: c.body ?? "", url: c.html_url, ours: ours(c.body) },
+      mail: ours(c.body) || !news(was, cursor, c.created_at) ? undefined : `${c.user?.login ?? "ghost"} commented on #${item.number} ${short(item.title, 200)}`,
+    })));
+    if (fresh.length < list.length || puts.length > 200) break;
+  }
+  return puts;
+}
+
+async function reviews(repo: string, n: number, key: string, title: string, was: Json, cursor: string): Promise<Put[]> {
+  const list: Json[] = await gh(`/repos/${repo}/pulls/${n}/reviews?per_page=100`);
+  return list.filter((r) => r.id > (was?.last_review ?? 0) && r.state !== "PENDING").map((r): Put => ({
+    type: "pull", key, patch: { last_review: r.id }, event: "reviewed",
+    payload: { author: r.user?.login ?? "ghost", verdict: r.state, body: r.body ?? "", url: r.html_url },
+    mail: ours(r.body) || !news(was, cursor, r.submitted_at) ? undefined : `${r.user?.login ?? "ghost"} reviewed #${n} ${short(title, 200)}: ${r.state.toLowerCase().replace("_", " ")}`,
+  }));
+}
+
+// thread reports an issue or a pull request, and what was said since.
+async function thread(repo: string, item: Json, cursor: string): Promise<Put[]> {
+  const type = item.pull_request ? "pull" : "issue", key = String(item.number);
+  const what = type === "pull" ? "pull request" : "issue";
+  const was = known(type, key);
+  const patch: Json = {
+    number: item.number, title: short(item.title), author: item.user?.login ?? "ghost", standing: item.author_association,
+    labels: item.labels.map((l: Json) => l.name), milestone: item.milestone?.title ?? null, body: item.body ?? "",
+    url: item.html_url, opened: day(item.created_at), state: item.state,
+  };
+  const put: Put = { type, key, patch };
+  if (type === "issue") {
+    patch.reason = item.state_reason ?? null;
+  } else {
+    const p = await gh(`/repos/${repo}/pulls/${item.number}`);
+    Object.assign(patch, { state: p.merged ? "merged" : p.state, draft: !!p.draft, ours: ours(p.body), branch: short(p.head.label), base: p.base.ref, head: p.head.sha });
+  }
+  const name = `#${item.number} ${short(item.title, 200)}`;
+  const mine = ours(item.body);
+  // In a repository just connected, what is open has nobody's answer yet; in
+  // one known longer, a closed item not seen before is history.
+  if (!was) {
+    put.event = "opened";
+    if (item.state === "open" && !mine) put.mail = cursor ? `New ${what} ${name}` : `Open ${what} ${name}`;
+  } else if (was.state !== patch.state) {
+    put.event = patch.state === "open" ? "reopened" : patch.state;
+    if (put.event === "reopened") put.mail = `Reopened: ${name}`;
+  } else if (was.title !== patch.title || was.body !== patch.body) {
+    put.event = "edited";
+    if (patch.state === "open" && !mine) put.mail = `Edited: ${name}`;
+  } else if (type === "pull" && was.head !== patch.head) {
+    put.event = "pushed";
+    put.payload = { head: patch.head };
+    if (patch.state === "open" && !patch.ours) put.mail = `New commits on ${name}`;
+  }
+  const puts = [put, ...await talk(repo, item, type, key, was, cursor)];
+  if (type === "pull") puts.push(...await reviews(repo, item.number, key, item.title, was, cursor));
+  return puts;
+}
+
+export async function poll({ target: repo, trunk, cursor }: { target: string; trunk: string; cursor: string }): Promise<{ puts: Put[]; cursor: string }> {
+  // GitHub lists a change some time after it happened, so each look overlaps
+  // the one before.
+  const next = new Date(Date.now() - 600_000).toISOString();
+  const since = cursor ? `state=all&since=${encodeURIComponent(cursor)}` : "state=open";
+  const puts: Put[] = [];
+  for (let page = 1; page <= 10; page++) {
+    const items: Json[] = await gh(`/repos/${repo}/issues?${since}&sort=created&direction=asc&per_page=100&page=${page}`);
+    for (const item of items) puts.push(...await thread(repo, item, cursor));
     if (items.length < 100) break;
   }
 
-  // The latest finished run of each workflow says whether the trunk is broken.
+  // The latest finished run of each workflow says whether the trunk is well.
   const { workflow_runs } = await gh(`/repos/${repo}/actions/runs?branch=${encodeURIComponent(trunk)}&status=completed&exclude_pull_requests=true&per_page=50`);
   const seen = new Set<number>();
   for (const run of workflow_runs as Json[]) {
-    if (seen.has(run.workflow_id)) continue;
+    if (seen.has(run.workflow_id) || !["success", "failure", "timed_out", "startup_failure"].includes(run.conclusion)) continue;
     seen.add(run.workflow_id);
-    if (run.conclusion !== "failure") continue;
-    events.push({
-      key: `workflow/${run.workflow_id}`,
-      fingerprint: String(run.head_sha),
-      kind: "ci",
-      title: `${run.name} failed on ${trunk}`,
-      url: run.html_url,
-      author: run.actor?.login ?? "",
-      body: `Run ${run.id} (${run.event}) on ${run.head_sha}: ${run.display_title}. Read it with: gh run view ${run.id} --repo ${repo} --log-failed`,
+    const key = String(run.workflow_id), was = known("workflow", key);
+    const state = run.conclusion === "success" ? "passing" : "failing";
+    const put: Put = {
+      type: "workflow", key,
+      patch: { name: short(run.name), state, run: run.id, commit: run.head_sha, commit_title: short(run.display_title), url: run.html_url },
+    };
+    if (state === "failing" && was?.run !== run.id) {
+      put.event = "failed";
+      put.payload = { run: run.id, commit: run.head_sha, trigger: run.event };
+      put.mail = `${run.name} fails on ${trunk}: ${short(run.display_title, 200)}`;
+    } else if (state === "passing" && was?.state === "failing") {
+      put.event = "recovered";
+    }
+    puts.push(put);
+  }
+
+  for (const r of await gh(`/repos/${repo}/releases?per_page=10`) as Json[]) {
+    if (r.draft) continue;
+    puts.push({
+      type: "release", key: r.tag_name,
+      patch: { tag: r.tag_name, name: short(r.name), prerelease: r.prerelease, published: day(r.published_at), notes: r.body ?? "", url: r.html_url },
     });
   }
-  return { events, cursor: started };
-}
-
-// checks is one verdict on a commit's check runs and statuses.
-async function checks(repo: string, sha: string): Promise<{ state: string; failed: string[]; total: number }> {
-  const failed: string[] = [];
-  let pending = 0, total = 0;
-  for (let page = 1; page <= 5; page++) {
-    const { check_runs } = await gh(`/repos/${repo}/commits/${sha}/check-runs?filter=latest&per_page=100&page=${page}`);
-    for (const c of check_runs as Json[]) {
-      total++;
-      if (c.status !== "completed") pending++;
-      else if (!["success", "neutral", "skipped"].includes(c.conclusion)) failed.push(`${c.name}: ${c.conclusion} (${c.html_url})`);
-    }
-    if (check_runs.length < 100) break;
-  }
-  const { statuses } = await gh(`/repos/${repo}/commits/${sha}/status?per_page=100`);
-  for (const s of statuses as Json[]) {
-    total++;
-    if (s.state === "pending") pending++;
-    else if (s.state !== "success") failed.push(`${s.context}: ${s.state} (${s.target_url ?? ""})`);
-  }
-  return { state: failed.length ? "failed" : pending ? "pending" : "passed", failed, total };
-}
-
-const actions: Record<string, (a: Json) => Promise<Json>> = {
-  async repo(a) {
-    const r = await gh(`/repos/${a.repo}`);
-    return { slug: r.full_name, trunk: r.default_branch, can_push: !!r.permissions?.push, private: r.private, description: r.description ?? "" };
-  },
-  async comment(a) {
-    const c = await gh(`/repos/${a.repo}/issues/${a.number}/comments`, "POST", { body: `${a.body}\n\n${MARK}` });
-    return { url: c.html_url };
-  },
-  async close_issue(a) {
-    await gh(`/repos/${a.repo}/issues/${a.number}`, "PATCH", { state: "closed", state_reason: a.reason ?? "completed" });
-    return {};
-  },
-  async create_pull(a) {
-    const owner = a.repo.split("/")[0];
-    const open: Json[] = await gh(`/repos/${a.repo}/pulls?state=open&head=${owner}:${encodeURIComponent(a.branch)}`);
-    const p = open[0] ?? await gh(`/repos/${a.repo}/pulls`, "POST", { title: a.title, body: `${a.body}\n\n${MARK}`, head: a.branch, base: a.trunk });
-    return { number: p.number, url: p.html_url };
-  },
-  async pull(a) {
-    const p = await gh(`/repos/${a.repo}/pulls/${a.number}`);
-    const reviews: Json[] = await gh(`/repos/${a.repo}/pulls/${a.number}/reviews?per_page=100`);
-    const latest = new Map<string, Json>();
-    for (const r of reviews) if (r.state === "CHANGES_REQUESTED" || r.state === "APPROVED" || r.state === "DISMISSED") latest.set(r.user?.login, r);
-    const ci = await checks(a.repo, p.head.sha);
-    // GitHub works out whether it conflicts after a push, and says null until
-    // then. No workflow runs on a conflict, so nothing is known yet.
-    if (p.mergeable === null && !p.merged && ci.state === "passed") ci.state = "pending";
-    return {
-      state: p.merged ? "merged" : p.state,
-      head: p.head.sha,
-      merge_commit: p.merge_commit_sha ?? "",
-      conflict: p.mergeable === false,
-      checks: ci,
-      objections: [...latest.values()].filter((r) => r.state === "CHANGES_REQUESTED").map((r) => ({ id: r.id, author: r.user?.login, body: clip(r.body, 4000) })),
-    };
-  },
-  async merge(a) {
-    // The commit approved is the commit merged: GitHub refuses if the head moved.
-    const r = await gh(`/repos/${a.repo}/pulls/${a.number}/merge`, "PUT", { merge_method: a.method ?? "squash", sha: a.head });
-    await gh(`/repos/${a.repo}/git/refs/heads/${a.branch}`, "DELETE", undefined, true).catch(() => null);
-    return { commit: r.sha };
-  },
-  async close_pull(a) {
-    await gh(`/repos/${a.repo}/pulls/${a.number}`, "PATCH", { state: "closed" });
-    // GitHub can restore it from the pull request.
-    await gh(`/repos/${a.repo}/git/refs/heads/${a.branch}`, "DELETE", undefined, true).catch(() => null);
-    return {};
-  },
-  async latest_release(a) {
-    const r = await gh(`/repos/${a.repo}/releases/latest`, "GET", undefined, true);
-    if (!r) return { tag: "", since: [] };
-    const c = await gh(`/repos/${a.repo}/compare/${encodeURIComponent(r.tag_name)}...${encodeURIComponent(a.trunk)}`);
-    return { tag: r.tag_name, published: r.published_at, since: c.commits.map((x: Json) => x.commit.message.split("\n")[0]) };
-  },
-  async release(a) {
-    const r = await gh(`/repos/${a.repo}/releases`, "POST", { tag_name: a.tag, target_commitish: a.trunk, name: a.tag, body: a.notes });
-    return { url: r.html_url };
-  },
-};
-
-export async function action(a: { name: string; args: Json }): Promise<Json> {
-  return await actions[a.name](a.args);
+  return { puts, cursor: next };
 }

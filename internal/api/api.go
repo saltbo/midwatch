@@ -1,6 +1,6 @@
 // Package api is how other programs of the user reach the core: a socket only
-// they can open. The user's own programs carry the owner's token, and a
-// captain's tool carries its fleet's, which reaches that fleet alone.
+// they can open. The user's own programs carry the owner's token, and the tool of
+// a session carries that session's, by which the core knows who asks.
 package api
 
 import (
@@ -17,6 +17,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/saltbo/midwatch/internal/engine"
 	"github.com/saltbo/midwatch/internal/home"
 	"github.com/saltbo/midwatch/internal/store"
 )
@@ -41,30 +42,56 @@ type Check struct {
 // Fleet is a fleet with what is in it.
 type Fleet struct {
 	store.Fleet
-	Busy       bool              `json:"busy"` // the captain is thinking
-	Link       string            `json:"link"` // where the captain's session opens
+	Busy       bool              `json:"busy"`   // the captain writes an answer
+	Link       string            `json:"link"`   // where the chat's session opens
+	Office     *store.Session    `json:"office"` // the captain at work now, if it is
 	Projects   []Project         `json:"projects"`
 	Messages   []store.Message   `json:"messages"`
-	Changes    []store.Change    `json:"changes"`
+	Mail       []Mail            `json:"mail"` // what is open, and what was closed last
+	Jobs       []Job             `json:"jobs"` // what waits or runs, and what ended last
+	Settings   engine.Settings   `json:"settings"`
+	Handbook   []Page            `json:"handbook"`
+	Commands   []string          `json:"commands"` // of the toolbox
+	Decisions  []store.Object    `json:"decisions"`
+	Lessons    []store.Object    `json:"lessons"`
+	Models     []engine.Record   `json:"models"`
+	Changes    []Change          `json:"changes"` // of the settings, the handbook and the toolbox
 	Allotments []store.Allotment `json:"allotments"`
 }
 
-// Project is a project with what is in it.
+// Project is a project and what it is connected to.
 type Project struct {
 	store.Project
-	Repos     []store.Repo     `json:"repos"`
-	Tasks     []Task           `json:"tasks"`
-	Approvals []store.Approval `json:"approvals"`
-	Records   []store.Record   `json:"records"`
-	Unread    int              `json:"unread"`   // events not judged yet
-	Watching  bool             `json:"watching"` // events are being judged
+	Connections []store.Connection `json:"connections"`
 }
 
-// Task is a task and its sessions.
-type Task struct {
-	store.Task
-	Repo     string          `json:"repo"`
+// Mail is a mail and what it points at.
+type Mail struct {
+	store.Mail
+	Project string `json:"project"`
+	URL     string `json:"url"`
+}
+
+// Job is a job and its sessions.
+type Job struct {
+	store.Job
+	Project  string          `json:"project"`
 	Sessions []store.Session `json:"sessions"`
+}
+
+// Page is a page of the handbook.
+type Page struct {
+	store.Object
+	Project string `json:"project"`
+	Text    string `json:"text"`
+}
+
+// Change is something a captain, or its owner, changed about how the fleet works.
+type Change struct {
+	store.Entry
+	Type string `json:"type"`
+	Key  string `json:"key"`
+	Now  int64  `json:"now"` // the revision the thing is at
 }
 
 // Client calls the core.

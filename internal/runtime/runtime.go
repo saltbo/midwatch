@@ -17,6 +17,7 @@ import (
 type Spec struct {
 	Dir    string // the folder the agent works in, or the clone a worktree comes from
 	Base   string // the commit of a worktree of its own; empty to work in Dir
+	Folder string // what Dir is called where a person sees it; empty for its own name
 	Title  string
 	Prompt string
 	Model  store.Model
@@ -51,8 +52,10 @@ type Message struct {
 // it; Send returns the ref to use from then on.
 type Runtime interface {
 	Name() string
-	// Providers are the providers whose models it can run.
-	Providers() []string
+	// Runs reports whether it can run a provider's models.
+	Runs(provider string) bool
+	// Models are those the user prefers, or has.
+	Models() []store.Model
 	// Check says what is missing for the runtime to work, or nil.
 	Check(ctx context.Context) error
 	Start(ctx context.Context, spec Spec) (ref string, err error)
@@ -67,9 +70,7 @@ type Runtime interface {
 // ErrNoAnswer is returned when a reply holds no JSON object.
 var ErrNoAnswer = errors.New("the reply does not end with a JSON object")
 
-// Answer decodes the JSON object a reply ends with. Every session but the
-// captain's is asked to end its reply with one, which any provider can do,
-// in the first turn and in later ones.
+// Answer decodes the JSON object a reply ends with.
 func Answer(reply string, into any) error {
 	s := strings.TrimSpace(reply)
 	if i := strings.LastIndex(s, "```json"); i >= 0 {

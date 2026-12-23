@@ -1,15 +1,12 @@
 package desktop
 
 import (
-	"fmt"
-	"reflect"
 	"strings"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/saltbo/midwatch/internal/api"
-	"github.com/saltbo/midwatch/internal/store"
 )
 
 func (a *App) settings() {
@@ -119,8 +116,7 @@ func (a *App) checkName(name string) string {
 func (a *App) fleetSettings(id int64) {
 	f := look(a, func(st *api.State) api.Fleet {
 		f := fleetOf(st, id)
-		f.Projects, f.Messages, f.Allotments = nil, nil, nil
-		return f
+		return api.Fleet{Fleet: f.Fleet}
 	})
 	now := f.Peek()
 	name, goal, lang := ui.NewSignal(now.Name), ui.NewSignal(now.Goal), ui.NewSignal(now.Language)
@@ -140,36 +136,5 @@ func (a *App) fleetSettings(id int64) {
 				a.do("fleet.set", next, func() { a.toast(a.t("Saved", "已保存"), false) })
 			})
 		})
-		ui.Show(func() bool { return len(f.Get().Changes) > 0 }, func() {
-			ui.Divider()
-			ui.Text(a.t("What the captain changed about how it works", "舰长改过的打法")).Style(heading)
-			ui.Dynamic(func() {
-				for _, x := range f.Get().Changes {
-					ui.Row().Style(bar).Children(func() {
-						ui.Column().Style(grow, s.Gap(2)).Children(func() {
-							ui.Text(x.Reason).Selectable()
-							ui.Text(difference(x.Before, x.After) + " · " + a.when(x.Created)).Style(muted)
-						})
-						if x.Reverted {
-							ui.Text(a.t("Taken back", "已撤回")).Style(muted)
-						} else {
-							ui.Button(a.t("Take back", "撤回")).OnClick(func() { a.do("tactics.revert", map[string]any{"id": x.ID}, nil) })
-						}
-					})
-				}
-			})
-		})
 	})
-}
-
-// difference says what changed between two tactics.
-func difference(x, y store.Tactics) string {
-	var out []string
-	a, b := reflect.ValueOf(x), reflect.ValueOf(y)
-	for i := range a.NumField() {
-		if !reflect.DeepEqual(a.Field(i).Interface(), b.Field(i).Interface()) {
-			out = append(out, fmt.Sprintf("%s: %v → %v", a.Type().Field(i).Tag.Get("json"), a.Field(i).Interface(), b.Field(i).Interface()))
-		}
-	}
-	return strings.Join(out, ", ")
 }

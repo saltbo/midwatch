@@ -21,9 +21,9 @@ func icon(name string) *ui.SVG {
 }
 
 var (
-	chatIcon     = icon("message-circle")
-	approveIcon  = icon("stamp")
-	tasksIcon    = icon("list-checks")
+	mailIcon     = icon("mail")
+	bookIcon     = icon("book-open")
+	jobsIcon     = icon("list-checks")
 	quotaIcon    = icon("gauge")
 	projectIcon  = icon("folder")
 	settingsIcon = icon("settings")
@@ -67,11 +67,11 @@ func themes(c *ui.Context) {
 
 func statusColor(status string) s.Color {
 	switch status {
-	case store.TaskApproval, store.TaskBlocked:
+	case store.JobStuck:
 		return lantern
-	case store.TaskDone:
+	case store.JobDone:
 		return s.Palette.Success
-	case store.TaskQueued, store.TaskCancelled:
+	case store.JobQueued, store.JobCancelled:
 		return s.Palette.TextMuted
 	}
 	return calm

@@ -8,6 +8,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/saltbo/midwatch/internal/api"
+	"github.com/saltbo/midwatch/internal/engine"
 	"github.com/saltbo/midwatch/internal/store"
 )
 
@@ -37,7 +38,7 @@ func (a *App) welcome() {
 				fail(err)
 				return
 			}
-			a.ask("project.new", map[string]any{"fleet": f.ID, "name": name, "goal": strings.TrimSpace(goal.Peek()), "repos": slugs}, nil, func(err error) {
+			a.ask("project.new", map[string]any{"fleet": f.ID, "name": name, "goal": strings.TrimSpace(goal.Peek()), "connect": targets(slugs)}, nil, func(err error) {
 				a.Open(fmt.Sprintf("chat/%d", f.ID))
 				if err != nil { // the fleet is there; its project can be added again
 					a.adding.Set(f.ID)
@@ -53,8 +54,8 @@ func (a *App) welcome() {
 				ui.Column().Style(s.Gap(8)).Children(func() {
 					ui.Icon(wheelIcon).Style(s.Width(40), s.Height(40), s.TextColor(calm), s.AlignSelf(s.Start))
 					ui.Text(a.t("Someone to keep your projects while you sleep", "你睡觉时，有人替你看着项目")).Style(s.FontSize(24), s.FontWeight(s.Bold))
-					ui.Text(a.t("A captain watches your repositories, has agents fix what is broken, reviews their work, and asks you before anything is merged.",
-						"舰长会盯着你的仓库，安排智能体修好坏掉的东西、审查它们的成果，合并之前先来问你。")).Style(s.TextColor(s.Palette.TextMuted))
+					ui.Text(a.t("A captain watches your repositories, decides what is worth doing, and has agents do it to the end: fix, merge, release and check that it works. It asks you when it is truly unsure.",
+						"舰长会盯着你的仓库，自己判断什么值得做，安排智能体一件件做到底：修好、合并、发布、确认真的好了。拿不准的才来问你。")).Style(s.TextColor(s.Palette.TextMuted))
 				})
 				ui.Column().Style(card).Children(func() {
 					ui.Text(a.t("1. What this Mac needs", "1. 这台 Mac 需要")).Style(heading)
@@ -99,7 +100,7 @@ func (a *App) addProjectDialog() {
 				busy.Set(true)
 				slugs := split(repos.Peek())
 				var p store.Project
-				a.ask("project.new", map[string]any{"fleet": fleet, "name": nameOf(slugs), "goal": strings.TrimSpace(goal.Peek()), "repos": slugs}, &p, func(err error) {
+				a.ask("project.new", map[string]any{"fleet": fleet, "name": nameOf(slugs), "goal": strings.TrimSpace(goal.Peek()), "connect": targets(slugs)}, &p, func(err error) {
 					busy.Set(false)
 					if err != nil {
 						a.toast(err.Error(), true)
@@ -150,4 +151,12 @@ func nameOf(slugs []string) string {
 		return ""
 	}
 	return slugs[0][strings.LastIndex(slugs[0], "/")+1:]
+}
+
+func targets(slugs []string) []engine.Target {
+	var out []engine.Target
+	for _, x := range slugs {
+		out = append(out, engine.Target{Plugin: "github", Target: x})
+	}
+	return out
 }
