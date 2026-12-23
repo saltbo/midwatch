@@ -190,6 +190,9 @@ func (e *Engine) hear(f store.Fleet, s store.Session, m runtime.Message, role, t
 // quarters lays out the folder a captain's session works in: what it must know
 // of itself, and its tool.
 func (e *Engine) quarters(f store.Fleet, s store.Session) (string, error) {
+	if err := e.migrateLegacyCaptainFiles(f.ID); err != nil {
+		return "", err
+	}
 	dir := e.Home.Fleet(f.ID, s.Kind)
 	guide, err := e.captainGuide(f, s)
 	if err != nil {
@@ -205,6 +208,38 @@ func (e *Engine) quarters(f store.Fleet, s store.Session) (string, error) {
 		return "", err
 	}
 	return dir, os.WriteFile(filepath.Join(dir, "CLAUDE.md"), []byte("@AGENTS.md\n"), 0o600)
+}
+
+func (e *Engine) migrateLegacyCaptainFiles(fleet int64) error {
+	root := e.Home.Fleet(fleet)
+	legacy := filepath.Join(root, "legacy-0.1")
+	for _, name := range []string{"AGENTS.md", "CLAUDE.md", "mw"} {
+		from := filepath.Join(root, name)
+		if _, err := os.Lstat(from); os.IsNotExist(err) {
+			continue
+		} else if err != nil {
+			return err
+		}
+		if err := os.MkdirAll(legacy, 0o700); err != nil {
+			return err
+		}
+		to := filepath.Join(legacy, name)
+		for n := 1; ; n++ {
+			if _, err := os.Lstat(to); os.IsNotExist(err) {
+				break
+			} else if err != nil {
+				return err
+			}
+			to = filepath.Join(legacy, fmt.Sprintf("%s.%d", name, n))
+		}
+		if err := os.Rename(from, to); err != nil {
+			return err
+		}
+		if e.Log != nil {
+			e.Log.Warn("moved legacy captain file", "fleet", fleet, "from", from, "to", to)
+		}
+	}
+	return nil
 }
 
 // tool writes the program mw that speaks for a session.
