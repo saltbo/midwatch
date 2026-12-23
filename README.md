@@ -26,7 +26,7 @@ You need a Mac with
 
 - [GitHub CLI](https://cli.github.com), signed in: `gh auth login`
 - Claude Code, Codex, or both, signed in
-- [T3 Code](https://t3.codes), which runs the sessions and lets you open any of them. With Claude Code alone you can do without it: choose Claude Code under Settings.
+- [T3 Code](https://t3.codes), which runs the sessions and lets you open any of them. With Claude Code alone you can do without it: choose Claude Code on the first screen, or later under Settings.
 
 Download the disk image from [Releases](https://github.com/saltbo/midwatch/releases), open Midwatch, and name your first repository. The app installs a background service, `dev.midwatch.core`, that keeps the watch when the app is closed. The Mac has to be awake.
 
