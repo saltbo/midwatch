@@ -24,7 +24,7 @@ var version = "dev"
 
 var releaseVersion = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+$`)
 
-// programVersion returns the version embedded by a release build. go install
+// currentVersion returns the version embedded by a release build. go install
 // supplies the module version through build info; pseudo versions and dirty
 // builds deliberately remain dev so they cannot trigger an app downgrade.
 func currentVersion() string {
