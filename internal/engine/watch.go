@@ -72,7 +72,7 @@ func welcome(tx *store.Store, fleet int64, c store.Connection) error {
 		return err
 	}
 	return store.Insert(tx, &store.Wake{FleetID: fleet, Due: true, Created: store.Now(),
-		Why: fmt.Sprintf("%s was just connected to the project %s. %d things that were open before are in the mail. Get to know the project before you decide on them.", c.Target, p.Name, len(ms))})
+		Why: fmt.Sprintf("%s was just connected to the project %s. %d things that were open before are in the mail.", c.Target, p.Name, len(ms))})
 }
 
 const batch = 12
