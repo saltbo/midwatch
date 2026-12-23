@@ -70,6 +70,10 @@ func dropWorktree(ctx context.Context, dir, branch string) error {
 	if branch == "" {
 		return nil
 	}
+	// Whoever worked there may have removed it after merging.
+	if out, err := run(ctx, repo, "", "git", "branch", "--list", branch); err != nil || strings.TrimSpace(out) == "" {
+		return err
+	}
 	_, err = run(ctx, repo, "", "git", "branch", "-D", branch)
 	return err
 }
