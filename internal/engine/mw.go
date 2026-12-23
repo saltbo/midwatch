@@ -165,6 +165,62 @@ func init() {
 	}
 }
 
+// most is how many arguments a verb has a use for. Those not named here put
+// all that is left into a text or a list.
+func (v verb) most(args []string) (int, bool) {
+	if v.args == "" {
+		return 0, true
+	}
+	switch v.name {
+	case "session read", "handbook", "handbook drop", "queue set", "job again":
+		return 1, true
+	case "show", "log", "suggestion":
+		return 2, true
+	case "queue move":
+		if len(args) > 1 && args[1] == "before" {
+			return 3, true
+		}
+		return 2, true
+	case "revert": // only a handbook has pages; the others may be named twice
+		if len(args) > 1 && (args[0] == "handbook" || args[1] == args[0]) {
+			return 3, true
+		}
+		return 2, true
+	}
+	return 0, false
+}
+
+// spare says why the arguments of a verb cannot all be taken, or nil. What
+// nothing would read is refused, or its writer believes it was heard.
+func spare(v verb, who Caller, argv, args []string) error {
+	most, ok := v.most(args)
+	if !ok || len(args) <= most {
+		return nil
+	}
+	// A longer command that is not for this caller was meant.
+	for _, x := range verbs {
+		words := strings.Fields(x.name)
+		if len(words) > len(strings.Fields(v.name)) && len(argv) >= len(words) && slices.Equal(argv[:len(words)], words) {
+			return fmt.Errorf("there is no `mw %s` for you; see `mw help`", x.name)
+		}
+	}
+	left := make([]string, len(args)-most)
+	for i, a := range args[most:] {
+		left[i] = strconv.Quote(a)
+	}
+	if most > 0 {
+		return fmt.Errorf("too many arguments: %s is left over. Quote what has spaces. Usage: %s", strings.Join(left, " "), v.usage())
+	}
+	msg := fmt.Sprintf("`mw %s` takes no arguments, and got %s. Usage: %s", v.name, strings.Join(left, " "), v.usage())
+	if v.name == "mail" && who.Kind() != owner && !slices.ContainsFunc(args, func(a string) bool {
+		_, err := strconv.ParseInt(strings.TrimPrefix(a, "#"), 10, 64)
+		return err != nil
+	}) {
+		msg += fmt.Sprintf("\nTo read mail: mw mail read %s", strings.ReplaceAll(strings.Join(args, " "), "#", ""))
+	}
+	return errors.New(msg)
+}
+
 // reserved are the first words a fleet's own commands cannot have.
 func reserved() []string {
 	var out []string
@@ -237,6 +293,9 @@ func (e *Engine) MW(ctx context.Context, who Caller, argv []string, stdin, dir s
 			val = argv[i]
 		}
 		c.opts[name] = append(c.opts[name], val)
+	}
+	if err := spare(v, who, argv, c.args); err != nil {
+		return Reply{}, err
 	}
 	text, err := v.run(c)
 	if err != nil {

@@ -119,6 +119,29 @@ func noteOf(f store.Fleet, waits []Wait) string {
 	return strings.Join(out, "; ")
 }
 
+// noteNow is what mw says a job waits for, or why it stopped. On a job in the
+// queue the database holds what dispatch found when it last had a free seat, so
+// the waits are worked out anew. Where that fails, what is held has to do: the
+// rest of what was asked for is still worth telling.
+func (e *Engine) noteNow(f store.Fleet, set Settings, j store.Job) string {
+	if j.Status != store.JobQueued {
+		return j.Note
+	}
+	waits, err := e.Waits(f, set, j)
+	switch {
+	case err != nil:
+		return j.Note
+	case len(waits) > 0:
+		return noteOf(f, waits)
+	}
+	// Only the core writes on a job in the queue. What it wrote of the waits is
+	// out of date once there are none.
+	if why, _ := Said(j.Note); why == "" {
+		return ""
+	}
+	return j.Note
+}
+
 // waits returns what keeps a job in the queue, or the model it can begin with.
 func (e *Engine) waits(f store.Fleet, set Settings, j store.Job) (store.Model, []Wait, error) {
 	var out []Wait

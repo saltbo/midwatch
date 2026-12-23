@@ -332,8 +332,16 @@ func (e *Engine) renderJob(j store.Job) (string, error) {
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "Job %d: %s\n%s, in %s, changed %s\n", j.ID, j.Title, j.Status, p.Name, ago(j.Updated))
-	if j.Note != "" {
-		fmt.Fprintf(&b, "Note: %s\n", j.Note)
+	f, err := store.Get[store.Fleet](e.Store, p.FleetID)
+	if err != nil {
+		return "", err
+	}
+	set, err := e.settings(f.ID)
+	if err != nil {
+		return "", err
+	}
+	if note := e.noteNow(f, set, j); note != "" {
+		fmt.Fprintf(&b, "Note: %s\n", note)
 	}
 	if j.Model != "" {
 		fmt.Fprintf(&b, "Model: %s", j.Model)
@@ -655,10 +663,8 @@ func (e *Engine) queueList(f store.Fleet, set Settings) (string, error) {
 		if j.Status == store.JobRunning {
 			fmt.Fprintf(&b, " · since %s", ago(j.Started))
 		}
-		if j.Note != "" {
-			fmt.Fprintf(&b, " · %s", clip(j.Note, 200))
-		} else if len(j.After) > 0 && j.Status == store.JobQueued {
-			fmt.Fprintf(&b, " · after %s", strings.Trim(fmt.Sprint(j.After), "[]"))
+		if note := e.noteNow(f, set, j); note != "" {
+			fmt.Fprintf(&b, " · %s", clip(note, 200))
 		}
 		b.WriteString("\n")
 	}
