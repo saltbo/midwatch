@@ -232,6 +232,132 @@ func TestGitHub(t *testing.T) {
 	}
 }
 
+func TestGitHubReleases(t *testing.T) {
+	db, err := store.Open(filepath.Join(t.TempDir(), "m.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	p := github(t, secret)
+	for name, typ := range p.Types {
+		if err := db.Declare("github/"+name, typ); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f := store.Fleet{Name: "F"}
+	if err := store.Insert(db, &f); err != nil {
+		t.Fatal(err)
+	}
+	type obj = map[string]any
+	ago := func(d time.Duration) string { return time.Now().UTC().Add(-d).Format(time.RFC3339) }
+	release := func(tag, name, body string, published any) obj {
+		return obj{"tag_name": tag, "name": name, "body": body, "published_at": published, "draft": published == nil, "html_url": "https://github.com/o/r/releases/tag/" + tag}
+	}
+	const month = 30 * 24 * time.Hour
+	releases := []any{release("v1", "v1", "first", ago(month)), release("v0", "", "", ago(2*month))}
+	p.http = fake(func(r *http.Request) (int, any) {
+		switch path := r.URL.Path; {
+		case strings.HasSuffix(path, "/issues"):
+			return 200, []any{}
+		case strings.HasSuffix(path, "/actions/runs"):
+			return 200, obj{"workflow_runs": []any{}}
+		case strings.HasSuffix(path, "/releases"):
+			return 200, releases
+		}
+		return 404, obj{"message": "Not Found"}
+	})
+	w := &watched{t: t, p: p, db: db, at: store.Scope{Fleet: f.ID, Project: 1}}
+	expect := func(what string, want ...string) {
+		t.Helper()
+		if got := w.poll(); strings.Join(got, "\n") != strings.Join(want, "\n") {
+			t.Errorf("%s: mail = %q, want %q", what, got, want)
+		}
+	}
+	publish := func(r obj) { releases = append([]any{r}, releases...) }
+
+	expect("first look at a repository with releases")
+	expect("nothing new")
+
+	publish(release("v2", "Autumn", "What is new", ago(0)))
+	expect("a release", "Released: v2 Autumn")
+	expect("the same release")
+	releases[0].(obj)["body"] = "What is new, and more"
+	expect("edited notes")
+
+	publish(release("v3", "v3", "soon", nil))
+	expect("a draft")
+	releases[0] = release("v3", "v3", "soon", ago(0))
+	expect("the draft published", "Released: v3")
+	releases[0].(obj)["draft"] = true
+	expect("taken back to a draft")
+	releases[0].(obj)["draft"], releases[0].(obj)["published_at"] = false, ago(0)
+	expect("published again")
+
+	publish(release("v4", "", "made by the fleet\n<!-- midwatch -->", ago(0)))
+	expect("the fleet's own release")
+	releases[0].(obj)["body"] = "the mark is gone"
+	expect("the fleet's own release, edited")
+
+	publish(release("v5", "", "", ago(0)))
+	releases[0].(obj)["body"] = nil
+	expect("a release without name or notes", "Released: v5")
+
+	// What a longer list, or a deleted release, brings into view was there all
+	// along.
+	releases = append(releases, release("v0.0", "", "", ago(3*month)))
+	expect("an old release not seen before")
+
+	ms, err := store.Find[store.Mail](db, "ORDER BY id")
+	if err != nil || len(ms) != 3 {
+		t.Fatalf("mail = %+v, %v", ms, err)
+	}
+	o, err := db.Known(w.at, "github/release", "v2")
+	if err != nil || o["tag"] != "v2" || o["notes"] != "What is new, and more" || o["url"] != "https://github.com/o/r/releases/tag/v2" {
+		t.Errorf("release = %v, %v", o, err)
+	}
+}
+
+// Before releases were news, the core kept them without mail. Updating must not
+// turn them, or any other old one, into mail.
+func TestGitHubReleasesAfterUpdate(t *testing.T) {
+	db, err := store.Open(filepath.Join(t.TempDir(), "m.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	p := github(t, secret)
+	for name, typ := range p.Types {
+		if err := db.Declare("github/"+name, typ); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f := store.Fleet{Name: "F"}
+	if err := store.Insert(db, &f); err != nil {
+		t.Fatal(err)
+	}
+	at := store.Scope{Fleet: f.ID, Project: 1}
+	if _, _, err := db.Commit(at, store.Actor{Name: "github"}, store.Put{Type: "github/release", Key: "v2", Patch: map[string]any{"tag": "v2"}}); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().UTC().Add(-30 * 24 * time.Hour).Format(time.RFC3339)
+	p.http = fake(func(r *http.Request) (int, any) {
+		switch path := r.URL.Path; {
+		case strings.HasSuffix(path, "/actions/runs"):
+			return 200, map[string]any{"workflow_runs": []any{}}
+		case strings.HasSuffix(path, "/releases"):
+			return 200, []any{
+				map[string]any{"tag_name": "v2", "body": "kept before", "published_at": old},
+				map[string]any{"tag_name": "v1", "body": "never kept", "published_at": old},
+			}
+		}
+		return 200, []any{}
+	})
+	w := &watched{t: t, p: p, db: db, at: at, cursor: time.Now().UTC().Add(-time.Hour).Format(time.RFC3339)}
+	if got := w.poll(); len(got) != 0 {
+		t.Errorf("mail = %q, want none", got)
+	}
+}
+
 // TestLiveGitHub reads a public repository: MIDWATCH_LIVE=github go test ./internal/plugin -run Live
 func TestLiveGitHub(t *testing.T) {
 	if !strings.Contains(os.Getenv("MIDWATCH_LIVE"), "github") {

@@ -152,12 +152,25 @@ export async function poll({ target: repo, trunk, cursor }: { target: string; tr
     puts.push(put);
   }
 
-  for (const r of await gh(`/repos/${repo}/releases?per_page=10`) as Json[]) {
+  // Drafts are passed over, so a release is first seen when it is published. It
+  // is news only if that was since the last look: an older one not seen before
+  // was there all along. GitHub lists by when the release was begun, not
+  // published, so one that was a draft for long can be far down.
+  for (const r of await gh(`/repos/${repo}/releases?per_page=30`) as Json[]) {
     if (r.draft) continue;
-    puts.push({
+    const was = known("release", r.tag_name);
+    const put: Put = {
       type: "release", key: r.tag_name,
       patch: { tag: r.tag_name, name: short(r.name), prerelease: r.prerelease, published: day(r.published_at), notes: r.body ?? "", url: r.html_url },
-    });
+    };
+    if (!was) {
+      put.event = "published";
+      if (!ours(r.body) && cursor !== "" && r.published_at >= cursor.slice(0, 19)) {
+        const name = r.name && r.name !== r.tag_name ? `${r.tag_name} ${short(r.name, 200)}` : r.tag_name;
+        put.mail = `Released: ${name}`;
+      }
+    }
+    puts.push(put);
   }
   return { puts, cursor: next };
 }
