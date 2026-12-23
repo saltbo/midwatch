@@ -40,21 +40,22 @@ func TestUsePathRefreshesAndDoesNotDuplicate(t *testing.T) {
 // Whatever the shell does, usePath ends in time, takes the PATH if it was
 // told, and otherwise leaves the one there is.
 func TestUsePathWithTroubledShells(t *testing.T) {
-	const tell = "printf '\\nmidwatch-path:/new/bin\\n'\n"
+	// A shell that would go on is cut off by the caller once it has said that it
+	// got that far, and not after a time, which a busy machine may need to start it.
+	const tell, cut, goOn = "printf '\\nmidwatch-path:/new/bin\\n'\n", ": >\"$0.cut\"\n", "sleep 20\n"
 	const kept, found = "/old/bin:/usr/bin:/bin", "/new/bin:/old/bin:/usr/bin:/bin"
 	for _, c := range []struct {
 		name, script string
-		limit        time.Duration // of the caller; 0 leaves usePath its own
-		within       time.Duration
+		within       time.Duration // from the start, or from when it is cut off
 		want         string
 	}{
-		{"slow", "sleep 5\n" + tell, 0, 9 * time.Second, found},
-		{"fails", "exit 1\n", 0, 3 * time.Second, kept},
-		{"fails after telling", tell + "exit 1\n", 0, 3 * time.Second, found},
-		{"leaves a process that holds the output", "sleep 20 &\n" + tell, 0, 4 * time.Second, found},
-		{"never ends", "sleep 20\n" + tell, 500 * time.Millisecond, 4 * time.Second, kept},
-		{"never ends after telling", tell + "sleep 20\n", 500 * time.Millisecond, 4 * time.Second, found},
-		{"is cut off while telling", "printf '\\nmidwatch-path:/new/b'\nsleep 20\n", 500 * time.Millisecond, 4 * time.Second, kept},
+		{"slow", "sleep 5\n" + tell, shellLimit + shellOutputLimit, found},
+		{"fails", "exit 1\n", 8 * time.Second, kept},
+		{"fails after telling", tell + "exit 1\n", 8 * time.Second, found},
+		{"leaves a process that holds the output", "sleep 20 &\n" + tell, 8 * time.Second, found},
+		{"never ends", cut + goOn + tell, 8 * time.Second, kept},
+		{"never ends after telling", tell + cut + goOn, 8 * time.Second, found},
+		{"is cut off while telling", "printf '\\nmidwatch-path:/new/b'\n" + cut + goOn, 8 * time.Second, kept},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			shell := filepath.Join(t.TempDir(), "shell")
@@ -63,16 +64,33 @@ func TestUsePathWithTroubledShells(t *testing.T) {
 			}
 			t.Setenv("SHELL", shell)
 			t.Setenv("PATH", kept)
-			ctx := t.Context()
-			if c.limit > 0 {
-				var cancel context.CancelFunc
-				ctx, cancel = context.WithTimeout(ctx, c.limit)
-				defer cancel()
-			}
-			start := time.Now()
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			ended := make(chan struct{})
+			from := make(chan time.Time, 1)
+			go func(start time.Time) {
+				defer func() { from <- start }()
+				for {
+					if _, err := os.Stat(shell + ".cut"); err == nil {
+						start = time.Now()
+						cancel()
+						return
+					}
+					select {
+					case <-ended:
+						return
+					case <-time.After(10 * time.Millisecond):
+					}
+				}
+			}(time.Now())
 			usePath(ctx)
-			if took := time.Since(start); took > c.within {
+			end := time.Now()
+			close(ended)
+			if took := end.Sub(<-from); took > c.within {
 				t.Errorf("took %s, want at most %s", took, c.within)
+			}
+			if strings.Contains(c.script, cut) && ctx.Err() == nil {
+				t.Error("it was not cut off")
 			}
 			if got := os.Getenv("PATH"); got != c.want {
 				t.Errorf("PATH = %q, want %q", got, c.want)

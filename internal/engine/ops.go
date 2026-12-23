@@ -5,8 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -95,7 +95,7 @@ func (e *Engine) NewProject(ctx context.Context, fleetID int64, name, goal strin
 		}
 		for _, c := range conns {
 			c.ProjectID = p.ID
-			if err := store.Insert(tx, &c); err != nil {
+			if err := addConnection(tx, c); err != nil {
 				return err
 			}
 		}
@@ -125,7 +125,32 @@ func (e *Engine) Connect(ctx context.Context, projectID int64, t Target) error {
 	if _, err := store.One[store.Connection](e.Store, "WHERE project_id = ? AND plugin = ? AND target = ?", projectID, c.Plugin, c.Target); err == nil {
 		return fmt.Errorf("%s is connected already", c.Target)
 	}
-	return store.Insert(e.Store, &c)
+	return e.Store.Tx(func(tx *store.Store) error { return addConnection(tx, c) })
+}
+
+// lastConnection is the setting with the highest number that a connection of a
+// removed project had.
+const lastConnection = "connection.last"
+
+// addConnection keeps a new connection under a number that none had before.
+// The database would give the number of a removed one again, and with it the
+// folder where that one may have left clones that are not its own.
+func addConnection(tx *store.Store, c store.Connection) error {
+	if err := store.Insert(tx, &c); err != nil {
+		return err
+	}
+	last, err := removedConnections(tx)
+	if err != nil || c.ID > last {
+		return err
+	}
+	return tx.Exec("UPDATE connections SET id = ? WHERE id = ?", last+1, c.ID)
+}
+
+func removedConnections(tx *store.Store) (last int64, err error) {
+	if v := tx.Setting(lastConnection); v != "" {
+		last, err = strconv.ParseInt(v, 10, 64)
+	}
+	return last, err
 }
 
 // SetProject changes a project's name or goal, or pauses it.
@@ -137,7 +162,8 @@ func (e *Engine) SetProject(p store.Project) error {
 }
 
 // RemoveProject takes a project out of the fleet's care: its sessions stop and
-// its records and clones go. What is outside stays as it is.
+// its records and its own clones go. What is outside stays as it is, and so do
+// clones of others in the same folders.
 func (e *Engine) RemoveProject(ctx context.Context, id int64) error {
 	p, err := store.Get[store.Project](e.Store, id)
 	if err != nil {
@@ -160,11 +186,21 @@ func (e *Engine) RemoveProject(ctx context.Context, id int64) error {
 				return err
 			}
 		}
-		conns, err := store.Find[store.Connection](e.Store, "WHERE project_id = ?", id)
-		if err != nil {
-			return err
-		}
-		if err := e.Store.Tx(func(tx *store.Store) error {
+		var conns []store.Connection
+		if err := e.Store.Tx(func(tx *store.Store) (err error) {
+			if conns, err = store.Find[store.Connection](tx, "WHERE project_id = ?", id); err != nil {
+				return err
+			}
+			last, err := removedConnections(tx)
+			if err != nil {
+				return err
+			}
+			for _, c := range conns {
+				last = max(last, c.ID)
+			}
+			if err := tx.SetSetting(lastConnection, strconv.FormatInt(last, 10)); err != nil {
+				return err
+			}
 			for _, q := range []string{"DELETE FROM objects WHERE project_id = ?", "DELETE FROM projects WHERE id = ?", "DELETE FROM sessions WHERE project_id = ?"} {
 				if err := tx.Exec(q, id); err != nil {
 					return err
@@ -175,11 +211,9 @@ func (e *Engine) RemoveProject(ctx context.Context, id int64) error {
 			return err
 		}
 		for _, c := range conns {
-			if err := os.RemoveAll(e.Home.Repo(c.ID, "")); err != nil {
-				return err
-			}
+			err = errors.Join(err, e.dropClone(c))
 		}
-		return nil
+		return err
 	})
 }
 
