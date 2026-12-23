@@ -10,6 +10,8 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"regexp"
+	"runtime/debug"
 	"strings"
 	"syscall"
 
@@ -19,6 +21,26 @@ import (
 
 // version is set by the release build.
 var version = "dev"
+
+var releaseVersion = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+$`)
+
+// programVersion returns the version embedded by a release build. go install
+// supplies the module version through build info; pseudo versions and dirty
+// builds deliberately remain dev so they cannot trigger an app downgrade.
+func currentVersion() string {
+	if version != "dev" {
+		return version
+	}
+	bi, ok := debug.ReadBuildInfo()
+	return versionFromBuildInfo(bi, ok)
+}
+
+func versionFromBuildInfo(bi *debug.BuildInfo, ok bool) string {
+	if ok && bi.Main.Version != "" && releaseVersion.MatchString(bi.Main.Version) {
+		return strings.TrimPrefix(bi.Main.Version, "v")
+	}
+	return "dev"
+}
 
 const usage = `Midwatch keeps your projects while you sleep.
 
@@ -77,7 +99,7 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 	case "mw":
 		return mw(ctx, dir, args[1:], in, out)
 	case "version", "--version":
-		_, err := fmt.Fprintln(out, version)
+		_, err := fmt.Fprintln(out, currentVersion())
 		return err
 	case "help", "--help", "-h":
 		_, err := io.WriteString(out, usage)

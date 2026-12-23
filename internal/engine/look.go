@@ -578,11 +578,27 @@ func (e *Engine) status(f store.Fleet, s store.Session) (string, error) {
 	}
 	for i, w := range wakes {
 		if i == 0 {
-			b.WriteString("\n# Wakes you set\n")
+			b.WriteString("\n# Wakes\n")
 		}
-		fmt.Fprintf(&b, "%s: %s\n", or(w.At, "when `"+w.Command+"` ends"), w.Why)
+		fmt.Fprintf(&b, "%s: %s\n", wakeWhen(w), w.Why)
 	}
 	return b.String(), nil
+}
+
+func wakeWhen(w store.Wake) string {
+	if w.At != "" {
+		return w.At
+	}
+	if w.Command != "" {
+		if w.Due {
+			return "after `" + w.Command + "` ended"
+		}
+		return "when `" + w.Command + "` ends"
+	}
+	if w.Due {
+		return "already due"
+	}
+	return "when this is due"
 }
 
 func (e *Engine) mailList(f store.Fleet, most int) (string, error) {
@@ -673,10 +689,10 @@ func (e *Engine) quotaText(f store.Fleet) (string, error) {
 		if a.Cards > 0 {
 			fmt.Fprintf(&b, "; %s", cards(a))
 		}
-		if ok, no, err := e.room(f, a.Provider); err != nil {
+		if no, err := e.room(f, a.Provider); err != nil {
 			return "", err
-		} else if !ok {
-			fmt.Fprintf(&b, ". Nothing new starts on it: %s", no)
+		} else if no != nil {
+			fmt.Fprintf(&b, ". Nothing new starts on it: %s", no.text(f))
 		}
 		b.WriteString("\n")
 	}

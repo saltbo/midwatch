@@ -357,7 +357,7 @@ func (e *Engine) leave(fleet, id int64, status, note string) error {
 		if err := store.Update(tx, &j, "status", "note", "updated", "place", "session_id"); err != nil {
 			return err
 		}
-		return tx.Exec("UPDATE mail SET state = 'done', outcome = ?, updated = ? WHERE job_id = ? AND state = 'open'", "the job is "+status+" now", store.Now(), j.ID)
+		return tx.Exec("UPDATE mail SET state = 'done', outcome = ?, updated = ? WHERE job_id = ? AND state = 'open'", fmt.Sprintf(wordsMoved, status), store.Now(), j.ID)
 	})
 }
 

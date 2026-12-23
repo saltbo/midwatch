@@ -302,7 +302,7 @@ func (e *Engine) stepOffice(ctx context.Context, fleet int64) error {
 		return err
 	}
 	if m.Model == "" {
-		e.Log.Debug("the captain stays asleep", "fleet", f.Name, "why", no)
+		e.Log.Debug("the captain stays asleep", "fleet", f.Name, "why", noteOf(f, no))
 		return nil
 	}
 	// What comes from here on is not in this call, and rings again.

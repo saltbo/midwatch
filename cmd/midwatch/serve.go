@@ -24,6 +24,7 @@ import (
 )
 
 func serve(ctx context.Context, dir home.Dir) error {
+	programVersion := currentVersion()
 	if err := dir.Make(); err != nil {
 		return err
 	}
@@ -81,7 +82,7 @@ func serve(ctx context.Context, dir home.Dir) error {
 	if err := e.Declare(); err != nil {
 		return err
 	}
-	srv := &api.Server{Engine: e, Home: dir, Version: version,
+	srv := &api.Server{Engine: e, Home: dir, Version: programVersion,
 		Checks: func(ctx context.Context) []api.Check { return checks(ctx, e, gh) },
 		Providers: func() (have []string) {
 			for _, p := range engine.Providers {
@@ -105,7 +106,7 @@ func serve(ctx context.Context, dir home.Dir) error {
 	if err := e.Recover(); err != nil {
 		return err
 	}
-	log.Info("on watch", "version", version, "home", string(dir))
+	log.Info("on watch", "version", programVersion, "home", string(dir))
 	if err := e.Run(ctx); err != nil {
 		return err
 	}
@@ -143,6 +144,10 @@ func checks(ctx context.Context, e *engine.Engine, gh *githubToken) []api.Check 
 		c := api.Check{Name: name}
 		if err != nil {
 			c.Error = err.Error()
+			var l *runtime.Lack
+			if errors.As(err, &l) {
+				c.Lack = l.What
+			}
 		}
 		return c
 	}
@@ -169,11 +174,11 @@ func (g *githubToken) get(ctx context.Context) (string, error) {
 		return g.val, nil
 	}
 	if _, err := exec.LookPath("gh"); err != nil {
-		return "", errors.New("the GitHub command line (gh) is not installed")
+		return "", &runtime.Lack{What: runtime.NotInstalled, Text: "the GitHub command line (gh) is not installed"}
 	}
 	out, err := exec.CommandContext(ctx, "gh", "auth", "token", "--hostname", "github.com").Output()
 	if err != nil {
-		return "", errors.New("GitHub is not signed in: run `gh auth login`")
+		return "", &runtime.Lack{What: runtime.NotSignedIn, Text: "GitHub is not signed in: run `gh auth login`"}
 	}
 	g.val, g.read = strings.TrimSpace(string(out)), time.Now()
 	return g.val, nil

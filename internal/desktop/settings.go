@@ -78,7 +78,7 @@ func (a *App) checks() {
 			ui.Column().Style(grow, s.Gap(2)).Children(func() {
 				ui.Text(a.checkName(c.Name))
 				if c.Error != "" {
-					ui.Text(c.Error).Selectable().Style(muted)
+					ui.Text(a.lacking(c)).Selectable().Style(muted)
 				}
 			})
 		})
