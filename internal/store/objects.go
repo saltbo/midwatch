@@ -273,6 +273,25 @@ func (s *Store) Pointing(id int64) ([]Object, error) {
 	return Find[Object](s, "WHERE id IN (SELECT src FROM links WHERE dst = ?) ORDER BY id", id)
 }
 
+// Was returns an object's data as it stood at a revision.
+func (s *Store) Was(id, rev int64) (map[string]any, error) {
+	entries, err := Find[Entry](s, "WHERE object_id = ? AND rev <= ? ORDER BY rev", id, rev)
+	if err != nil {
+		return nil, err
+	}
+	was := map[string]any{}
+	for _, e := range entries {
+		for k, v := range e.Patch {
+			if v == nil {
+				delete(was, k)
+			} else {
+				was[k] = v
+			}
+		}
+	}
+	return was, nil
+}
+
 // Revert makes an object what it was at a revision, as a new one.
 func (s *Store) Revert(id, rev int64, by Actor, why string) (o Object, err error) {
 	err = s.Tx(func(tx *Store) error {
@@ -282,19 +301,9 @@ func (s *Store) Revert(id, rev int64, by Actor, why string) (o Object, err error
 		if rev < 1 || rev >= o.Rev {
 			return fmt.Errorf("%s %s is at revision %d, so it cannot go back to %d", o.Type, o.Key, o.Rev, rev)
 		}
-		entries, err := Find[Entry](tx, "WHERE object_id = ? AND rev <= ? ORDER BY rev", id, rev)
+		was, err := tx.Was(id, rev)
 		if err != nil {
 			return err
-		}
-		was := map[string]any{}
-		for _, e := range entries {
-			for k, v := range e.Patch {
-				if v == nil {
-					delete(was, k)
-				} else {
-					was[k] = v
-				}
-			}
 		}
 		patch := maps.Clone(was)
 		for k := range o.Data {

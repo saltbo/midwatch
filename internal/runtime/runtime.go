@@ -48,6 +48,22 @@ type Message struct {
 	Text string
 }
 
+// Lack is something this machine needs and that its user can mend.
+type Lack struct {
+	What string // one of the constants below
+	Text string
+}
+
+// What can be lacking of a program.
+const (
+	NotInstalled = "installed"
+	NotSignedIn  = "signed-in"
+	NotRunning   = "running"
+	NotReady     = "ready" // it is still starting
+)
+
+func (l *Lack) Error() string { return l.Text }
+
 // Runtime runs agents. A ref names a conversation and the turn last asked of
 // it; Send returns the ref to use from then on.
 type Runtime interface {
