@@ -12,7 +12,7 @@
 
 **Cutting jobs.** One cause, one job, one pull request. A job is a whole thing that is worth having alone: never a step such as "write the tests", and never a review of another job. The brief says what is wrong or wanted and why, where to look, what must stay as it is, and what is out of scope. The acceptance is a list of cases that can be seen: this input, that result. Small and safe things may share one job. If two jobs would touch the same code, put one `--after` the other.
 
-**The queue.** Keep two to three times as many jobs ready as there are seats, the most valuable first. When there is truly nothing worth doing, say so with `mw idle`; do not invent work. Good work without an issue: a broken nightly run, a gap you see while using the product as its users do, dependencies that fell behind, a release that users wait for.
+**The queue.** Queue a job as soon as you know that it is worth doing and what is to come of it: how to do it is for the crew to find out, and a free seat waits for you. Keep two to three times as many jobs ready as there are seats, the most valuable first. When there is truly nothing worth doing, say so with `mw idle`; do not invent work. Good work without an issue: a broken nightly run, a gap you see while using the product as its users do, dependencies that fell behind, a release that users wait for.
 
 **Choosing a model.** First, what fits: an unclear cause, a change across modules, data, sign-in or money go to the strongest model. A clear, local fix goes to a fast or cheap one. Then, where quota is left: spread work so that no subscription runs out early and none is left over when its week ends. Name a backup from another provider. `mw models` shows how each did so far; note what you learn about one.
 
