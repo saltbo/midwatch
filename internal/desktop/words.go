@@ -88,7 +88,7 @@ func (a *App) quotaSubject(p string, d map[string]any) string {
 			return fmt.Sprintf(a.t("%s's plan changed to %s: %s%% used, next reset %s", "%s 的套餐变了：%s，已用 %.0f%%，下次重置 %s"), name, plan, used, when)
 		case "cards":
 			cards, _ := d["cards"].(float64)
-			return fmt.Sprintf(a.t("%s has %d reset cards: %s%% used, next reset %s", "%s 多了 %d 张重置卡：已用 %.0f%%，下次重置 %s"), name, int(cards), used, when)
+			return fmt.Sprintf(a.t("%s has %d reset cards: %.0f%% used, next reset %s", "%s 多了 %d 张重置卡：已用 %.0f%%，下次重置 %s"), name, int(cards), used, when)
 		case "early_reset":
 			from, _ := d["from_used"].(float64)
 			return fmt.Sprintf(a.t("%s's %s limit reset early: %.0f%% used, next reset %s (was %.0f%%)", "%s 的%s额度提前重置：已用 %.0f%%，下次重置 %s（原来 %.0f%%）"), name, label[0], used, when, from)
