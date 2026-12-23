@@ -185,22 +185,33 @@ func (g *githubToken) get(ctx context.Context) (string, error) {
 	return g.val, nil
 }
 
+// A shell with a heavy configuration takes seconds to start, and a core that
+// does not wait for it finds none of the user's programs.
+const (
+	shellLimit = 10 * time.Second
+	// shellOutputLimit is for what a shell that has ended left behind, which
+	// may hold its output open for good.
+	shellOutputLimit = time.Second
+)
+
 // usePath takes the PATH of the user's shell: a service, or an app opened
-// from the Dock, starts with one that has none of the user's programs.
+// from the Dock, starts with one that has none of the user's programs. A shell
+// that does not tell its PATH in time leaves the one there is.
 func usePath(ctx context.Context) {
 	sh := os.Getenv("SHELL")
 	if sh == "" {
 		return
 	}
-	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, shellLimit)
 	defer cancel()
 	const mark = "midwatch-path:"
-	out, err := exec.CommandContext(ctx, sh, "-lic", "printf '\\n"+mark+"%s\\n' \"$PATH\"").Output()
-	if err != nil {
-		return
-	}
-	for _, l := range strings.Split(string(out), "\n") {
-		if p, ok := strings.CutPrefix(l, mark); ok && p != "" {
+	cmd := exec.CommandContext(ctx, sh, "-lic", "printf '\\n"+mark+"%s\\n' \"$PATH\"")
+	cmd.WaitDelay = shellOutputLimit
+	// What the shell said counts, also when it did not end well after it.
+	out, _ := cmd.Output()
+	for _, l := range strings.SplitAfter(string(out), "\n") {
+		l, whole := strings.CutSuffix(l, "\n")
+		if p, ok := strings.CutPrefix(l, mark); ok && whole && p != "" {
 			_ = os.Setenv("PATH", mergePath(p, os.Getenv("PATH")))
 			return
 		}

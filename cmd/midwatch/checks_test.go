@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/saltbo/midwatch/internal/engine"
 	"github.com/saltbo/midwatch/internal/runtime"
@@ -33,6 +34,61 @@ func TestUsePathRefreshesAndDoesNotDuplicate(t *testing.T) {
 	usePath(context.Background())
 	if got, want := os.Getenv("PATH"), "/new/bin:/shared/bin:/old/bin"; got != want {
 		t.Fatalf("PATH = %q, want %q", got, want)
+	}
+}
+
+// Whatever the shell does, usePath ends in time, takes the PATH if it was
+// told, and otherwise leaves the one there is.
+func TestUsePathWithTroubledShells(t *testing.T) {
+	const tell = "printf '\\nmidwatch-path:/new/bin\\n'\n"
+	const kept, found = "/old/bin:/usr/bin:/bin", "/new/bin:/old/bin:/usr/bin:/bin"
+	for _, c := range []struct {
+		name, script string
+		limit        time.Duration // of the caller; 0 leaves usePath its own
+		within       time.Duration
+		want         string
+	}{
+		{"slow", "sleep 5\n" + tell, 0, 9 * time.Second, found},
+		{"fails", "exit 1\n", 0, 3 * time.Second, kept},
+		{"fails after telling", tell + "exit 1\n", 0, 3 * time.Second, found},
+		{"leaves a process that holds the output", "sleep 20 &\n" + tell, 0, 4 * time.Second, found},
+		{"never ends", "sleep 20\n" + tell, 500 * time.Millisecond, 4 * time.Second, kept},
+		{"never ends after telling", tell + "sleep 20\n", 500 * time.Millisecond, 4 * time.Second, found},
+		{"is cut off while telling", "printf '\\nmidwatch-path:/new/b'\nsleep 20\n", 500 * time.Millisecond, 4 * time.Second, kept},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			shell := filepath.Join(t.TempDir(), "shell")
+			if err := os.WriteFile(shell, []byte("#!/bin/sh\n"+c.script), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("SHELL", shell)
+			t.Setenv("PATH", kept)
+			ctx := t.Context()
+			if c.limit > 0 {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithTimeout(ctx, c.limit)
+				defer cancel()
+			}
+			start := time.Now()
+			usePath(ctx)
+			if took := time.Since(start); took > c.within {
+				t.Errorf("took %s, want at most %s", took, c.within)
+			}
+			if got := os.Getenv("PATH"); got != c.want {
+				t.Errorf("PATH = %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
+func TestUsePathWithoutShell(t *testing.T) {
+	for _, sh := range []string{"", "/no/such/shell"} {
+		t.Setenv("SHELL", sh)
+		t.Setenv("PATH", "/old/bin")
+		usePath(t.Context())
+		if got := os.Getenv("PATH"); got != "/old/bin" {
+			t.Errorf("SHELL %q: PATH = %q", sh, got)
+		}
 	}
 }
 
