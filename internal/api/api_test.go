@@ -108,6 +108,21 @@ func TestOwner(t *testing.T) {
 	_ = db
 }
 
+func TestStateReportsLegacyDBWithoutOpeningIt(t *testing.T) {
+	d, db := start(t)
+	_ = db
+	if err := os.WriteFile(d.LegacyDB(), []byte("not a sqlite database"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var st State
+	if err := client(t, d, "").Call(t.Context(), "state", nil, &st); err != nil {
+		t.Fatal(err)
+	}
+	if st.LegacyDB != d.LegacyDB() {
+		t.Fatalf("legacy db path = %q, want %q", st.LegacyDB, d.LegacyDB())
+	}
+}
+
 // A session reaches its own fleet with its own rights, and only while it lasts.
 func TestSessions(t *testing.T) {
 	d, db := start(t)

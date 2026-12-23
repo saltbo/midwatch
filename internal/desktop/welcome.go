@@ -16,6 +16,12 @@ import (
 func (a *App) welcome() {
 	repos, goal := a.draft("welcome/repos"), a.draft("welcome/goal")
 	busy := ui.NewSignal(false)
+	legacy := look(a, func(st *api.State) string {
+		if len(st.Fleets) == 0 {
+			return st.LegacyDB
+		}
+		return ""
+	})
 	ready := look(a, func(st *api.State) bool {
 		for _, c := range st.Checks {
 			if c.Error != "" {
@@ -60,6 +66,14 @@ func (a *App) welcome() {
 					ui.Text(a.t("Someone to keep your projects while you sleep", "你睡觉时，有人替你看着项目")).Style(s.FontSize(24), s.FontWeight(s.Bold))
 					ui.Text(a.t("A captain watches your repositories, decides what is worth doing, and has agents do it to the end: fix, merge, release and check that it works. It asks you when it is truly unsure.",
 						"舰长会盯着你的仓库，自己判断什么值得做，安排智能体一件件做到底：修好、合并、发布、确认真的好了。拿不准的才来问你。")).Style(s.TextColor(s.Palette.TextMuted))
+				})
+				ui.Show(func() bool { return legacy.Get() != "" }, func() {
+					ui.Column().Style(card).Children(func() {
+						ui.Text(a.t("Your previous data is still here", "你以前的数据还在这里")).Style(heading)
+						ui.Text(func() string {
+							return fmt.Sprintf(a.t("This version does not read data from 0.1, so you need to create a new fleet. Nothing was deleted; the old database is at %s.", "这个版本不读取 0.1 的数据，所以需要重新建舰队。旧数据没有删除，旧数据库在 %s。"), legacy.Get())
+						}).Style(s.TextColor(s.Palette.TextMuted))
+					})
 				})
 				ui.Column().Style(card).Children(func() {
 					ui.Text(a.t("1. What this Mac needs", "1. 这台 Mac 需要")).Style(heading)
