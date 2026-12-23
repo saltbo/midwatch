@@ -681,6 +681,32 @@ func TestChat(t *testing.T) {
 	}
 }
 
+func TestStatusWakeDescriptions(t *testing.T) {
+	w := newWorld(t)
+	for _, wake := range []store.Wake{
+		{FleetID: w.fleet.ID, At: "tomorrow at noon", Why: "time"},
+		{FleetID: w.fleet.ID, Command: "go test ./...", Why: "command"},
+		{FleetID: w.fleet.ID, Due: true, Why: "connected"},
+	} {
+		if err := store.Insert(w.Store, &wake); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out := w.must(nil, "", "status")
+	for _, want := range []string{
+		"tomorrow at noon: time",
+		"when `go test ./...` ends: command",
+		"already due: connected",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("status = %s, missing %q", out, want)
+		}
+	}
+	if strings.Contains(out, "when `` ends") {
+		t.Errorf("status has an empty command wake: %s", out)
+	}
+}
+
 func TestCoreDiesInTheOffice(t *testing.T) {
 	w := newWorld(t)
 	w.quiet()

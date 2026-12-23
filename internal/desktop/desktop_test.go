@@ -99,6 +99,8 @@ func scene() *api.State {
 			Changes: []api.Change{
 				{Entry: store.Entry{ID: 52, ObjectID: 8, Rev: 3, Actor: "captain", Note: "Codex 这周额度更宽松，先让它写代码", Patch: map[string]any{"seats": 3.0}, At: ago(5 * time.Hour)}, Type: "core/settings", Key: "fleet", Now: 3},
 				{Entry: store.Entry{ID: 50, ObjectID: 32, Rev: 1, Actor: "captain", At: ago(9 * time.Hour)}, Type: "core/handbook", Key: "work", Now: 1},
+				{Entry: store.Entry{ID: 49, ObjectID: 8, Rev: 2, Actor: "owner", Patch: map[string]any{"crew": "codex/gpt-6.2-sol@high, claude/claude-opus-5-6@high", "ripen": 30.0, "low_water": 4.0}, At: ago(20 * time.Hour)}, Type: "core/settings", Key: "fleet", Now: 3},
+				{Entry: store.Entry{ID: 48, ObjectID: 99, Rev: 2, Actor: "captain", At: ago(30 * time.Hour)}, Type: "core/handbook", Key: "crew", Now: 3},
 			},
 			Allotments: []store.Allotment{{FleetID: 1, Provider: "claude", Share: 60, Spent: 12}},
 			Projects: []api.Project{{
@@ -207,7 +209,7 @@ func TestBook(t *testing.T) {
 	}
 	click(t, tt, "怎么带船员")
 	has("一个人")
-	for i, want := range []string{"你定的", "mw release", "做完 6，卡住 1，正在做 2", "seats = 3"} {
+	for i, want := range []string{"你定的", "mw release", "做完 6，卡住 1，正在做 2", "设置：席位 = 3"} {
 		tab := []string{"决定和经验", "工具箱", "参数", "改动记录"}[i]
 		click(t, tt, tab)
 		has(want)
