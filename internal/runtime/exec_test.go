@@ -32,6 +32,10 @@ func TestDropWorktree(t *testing.T) {
 	if out := git("worktree", "list") + git("branch"); strings.Contains(out, "work\n") || strings.Contains(out, tree) {
 		t.Fatalf("left behind: %s", out)
 	}
+	git("worktree", "add", "-q", "--detach", tree)
+	if err := dropWorktree(ctx, tree, "work"); err != nil {
+		t.Fatalf("a branch that was removed already: %v", err)
+	}
 	if err := dropWorktree(ctx, repo, ""); err == nil {
 		t.Fatal("removed the main checkout")
 	}
