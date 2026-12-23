@@ -94,15 +94,8 @@ func (a *App) jobRow(id int64) {
 				if m := doneBy(j); m != "" {
 					line += " · " + model(m)
 				}
-				if j.Status == store.JobQueued && len(j.After) > 0 {
-					var after []string
-					for _, x := range j.After {
-						after = append(after, fmt.Sprintf("#%d", x))
-					}
-					line += a.t(" · after ", " · 排在后面：先等 ") + strings.Join(after, ", ")
-				}
-				if j.Note != "" && j.Open() {
-					line += " · " + plain(j.Note, 120)
+				if n := a.note(j); n != "" {
+					line += " · " + plain(n, 120)
 				}
 				return line
 			}).Style(muted, s.MaxLines(1))
@@ -142,10 +135,10 @@ func (a *App) jobDialog() {
 			ui.Text(func() string { return a.status(j.Get().Status) }).Style(s.TextColor(func() s.Color { return statusColor(j.Get().Status) }))
 		})
 		ui.ScrollView().Style(s.Grow(1), s.MinHeight(0), s.Gap(14)).Children(func() {
-			ui.Show(func() bool { return j.Get().Note != "" && j.Get().Open() }, func() {
-				ui.Text(func() string { return j.Get().Note }).Selectable().Style(s.TextColor(lantern))
+			ui.Show(func() bool { return a.note(j.Get()) != "" }, func() {
+				ui.Text(func() string { return a.note(j.Get()) }).Selectable().Style(s.TextColor(lantern))
 			})
-			part(a.t("What came of it", "结果"), func(j api.Job) string { return j.Result })
+			part(a.t("What came of it", "结果"), func(j api.Job) string { return a.own(j.Result) })
 			part(a.t("What is to be done", "要做什么"), func(j api.Job) string { return j.Brief })
 			part(a.t("Done when", "做到什么算完成"), func(j api.Job) string { return j.Acceptance })
 			ui.Show(func() bool { return len(j.Get().Sessions) > 0 }, func() {
@@ -163,7 +156,7 @@ func (a *App) jobDialog() {
 							ui.Icon(i).Style(s.TextColor(color))
 							line := model(x.Model) + " · " + a.when(x.Started)
 							if x.Error != "" {
-								line += " · " + plain(x.Error, 100)
+								line += " · " + plain(a.own(x.Error), 100)
 							}
 							ui.Text(line).Style(s.FontSize(12), grow)
 							if x.Link != "" {

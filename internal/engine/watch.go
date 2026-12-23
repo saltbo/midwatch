@@ -62,7 +62,7 @@ func welcome(tx *store.Store, fleet int64, c store.Connection) error {
 		return err
 	}
 	for _, m := range ms {
-		m.JudgedRev, m.RungRev, m.Why = m.ToRev, m.ToRev, "it was there before you were"
+		m.JudgedRev, m.RungRev, m.Why = m.ToRev, m.ToRev, wordsBefore
 		if err := store.Update(tx, &m, "judged_rev", "rung_rev", "why"); err != nil {
 			return err
 		}
@@ -92,15 +92,18 @@ func (e *Engine) stepSecretary(ctx context.Context, fleet int64) error {
 	}
 	ms = ms[:min(len(ms), batch)]
 	answers, err := e.judge(ctx, fleet, ms)
+	if err != nil {
+		e.Log.Warn("the secretary could not say", "fleet", fleet, "err", err)
+	}
 	return e.Store.Tx(func(tx *store.Store) error {
 		for _, m := range ms {
 			// Who cannot tell wakes the captain.
 			v, ok := answers[m.ID]
 			switch {
 			case err != nil:
-				v = verdict{Wake: true, Why: "the secretary could not say: " + clip(err.Error(), 200)}
+				v = verdict{Wake: true, Why: wordsUnsaid + clip(err.Error(), 200)}
 			case !ok:
-				v = verdict{Wake: true, Why: "the secretary said nothing of it"}
+				v = verdict{Wake: true, Why: wordsSilent}
 			}
 			if err := tx.Exec("UPDATE mail SET judged_rev = ?, urgent = max(urgent, ?), why = ? WHERE id = ?", m.ToRev, v.Wake, v.Why, m.ID); err != nil {
 				return err
@@ -129,12 +132,12 @@ func (e *Engine) judge(ctx context.Context, fleet int64, ms []store.Mail) (map[i
 	if err != nil {
 		return nil, err
 	}
-	m, why, err := e.pick(f, list)
+	m, waits, err := e.pick(f, list)
 	if err != nil {
 		return nil, err
 	}
-	if why != "" {
-		return nil, errors.New(why)
+	if len(waits) > 0 {
+		return nil, errors.New(noteOf(f, waits))
 	}
 	prompt, err := e.secretaryPrompt(f, ms)
 	if err != nil {

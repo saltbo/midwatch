@@ -48,13 +48,10 @@ func (c *Claude) Check(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	out, err := run(ctx, "", "", c.Bin, "auth", "status")
-	if err != nil {
-		return err
+	if strings.Contains(out, `"loggedIn": false`) { // it says so with an exit code, too
+		return &Lack{NotSignedIn, "Claude Code is not signed in: run `claude auth login`"}
 	}
-	if strings.Contains(out, `"loggedIn": false`) {
-		return errors.New("Claude Code is not signed in: run `claude auth login`")
-	}
-	return nil
+	return err
 }
 
 // Start implements Runtime.

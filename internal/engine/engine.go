@@ -91,7 +91,7 @@ func (e *Engine) Recover() error {
 		return err
 	}
 	for _, s := range ss {
-		if err := e.unopened(s, errors.New("Midwatch stopped while it was starting")); err != nil {
+		if err := e.unopened(s, errors.New(wordsStopped)); err != nil {
 			return err
 		}
 	}

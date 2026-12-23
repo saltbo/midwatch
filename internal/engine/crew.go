@@ -48,30 +48,12 @@ func (e *Engine) dispatch(ctx context.Context, fleet int64) error {
 		if free == 0 {
 			break
 		}
-		ready, note, err := e.ready(j)
+		m, waits, err := e.waits(f, set, j)
 		if err != nil {
 			return err
 		}
-		var m store.Model
-		if ready {
-			list, err := models(or(j.Model, set.Crew))
-			if err != nil {
-				return err
-			}
-			if j.Backup != "" {
-				b, err := models(j.Backup)
-				if err != nil {
-					return err
-				}
-				list = append(list, b...)
-			}
-			if m, note, err = e.pick(f, list); err != nil {
-				return err
-			}
-			ready = note == ""
-		}
-		if !ready {
-			if j.Note != note {
+		if len(waits) > 0 {
+			if note := noteOf(f, waits); j.Note != note {
 				j.Note = note
 				if err := store.Update(e.Store, &j, "note"); err != nil {
 					return err
@@ -85,20 +67,6 @@ func (e *Engine) dispatch(ctx context.Context, fleet int64) error {
 		}
 	}
 	return errors.Join(errs...)
-}
-
-// ready reports whether the jobs that must come first are done.
-func (e *Engine) ready(j store.Job) (bool, string, error) {
-	for _, id := range j.After {
-		first, err := store.Get[store.Job](e.Store, id)
-		if err != nil {
-			return false, "", err
-		}
-		if first.Status != store.JobDone {
-			return false, fmt.Sprintf("after job %d, which is %s", id, first.Status), nil
-		}
-	}
-	return true, "", nil
 }
 
 // begin seats a crew member at a job.
@@ -115,7 +83,7 @@ func (e *Engine) begin(ctx context.Context, f store.Fleet, j store.Job, m store.
 		// The captain may have changed it while its files were fetched.
 		now, err := store.Get[store.Job](e.Store, j.ID)
 		if err != nil || now.Status != store.JobQueued {
-			return runtime.Spec{}, errors.Join(err, errors.New("it left the queue"))
+			return runtime.Spec{}, errors.Join(err, errors.New(wordsLeft))
 		}
 		j = now
 		j.Status, j.SessionID, j.Note, j.Started, j.Updated = store.JobRunning, s.ID, "", store.Now(), store.Now()
@@ -164,9 +132,9 @@ func (e *Engine) unopened(s store.Session, why error) error {
 		return err
 	}
 	if len(failed) > maxRetries {
-		return e.Report(j.ID, store.JobStuck, "No session could be started for it: "+why.Error())
+		return e.Report(j.ID, store.JobStuck, wordsNoSession+why.Error())
 	}
-	j.Status, j.Note, j.Updated = store.JobQueued, "could not be started: "+clip(why.Error(), 300), store.Now()
+	j.Status, j.Note, j.Updated = store.JobQueued, wordsUnstarted+clip(why.Error(), 300), store.Now()
 	return store.Update(e.Store, &j, "status", "note", "updated")
 }
 
@@ -214,7 +182,7 @@ func (e *Engine) stepCrew(ctx context.Context, id int64) error {
 		reply, over, err := e.look(ctx, &s)
 		if errors.Is(err, errGaveUp) {
 			_, terr := e.transcribe(ctx, s)
-			return errors.Join(terr, e.unfinished(s, "Its session broke off for good: "+s.Error))
+			return errors.Join(terr, e.unfinished(s, wordsBrokeOff+s.Error))
 		}
 		if err != nil || !over {
 			return err
@@ -266,7 +234,7 @@ func (e *Engine) stepCrew(ctx context.Context, id int64) error {
 		return nil
 	case j.Status == store.JobRunning:
 		if s.Retries >= maxRetries {
-			return e.unfinished(s, "Its session ended again and again without saying how the job stands. Its last words:\n"+clip(last, 3000))
+			return e.unfinished(s, wordsUnreported+clip(last, 3000))
 		}
 		s.Retries++
 		prompt = "Your turn ended, and the job is not reported. Nobody reads what you write here. When it is done to the end, report it with `mw done`. If you wait for something, say so with `mw wake`. If you cannot go on, use `mw stuck`. Otherwise go on."

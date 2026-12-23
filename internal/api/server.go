@@ -400,6 +400,21 @@ func (s *Server) work(out *Fleet, names map[int64]string) error {
 				return err
 			}
 			x.URL = o.Text("url")
+			if x.Object, x.Entry, err = about(db, o, m.ToRev); err != nil {
+				return err
+			}
+		}
+		if m.JobID != nil {
+			j, err := store.Get[store.Job](db, *m.JobID)
+			if err != nil {
+				return err
+			}
+			// Nothing is reported of a job after it is done, so every report but
+			// the last said that it was stuck.
+			x.Report = &Report{Title: j.Title, Status: store.JobStuck}
+			if j.Status == store.JobDone && m.ToRev == j.Rev {
+				x.Report.Status = store.JobDone
+			}
 		}
 		out.Mail = append(out.Mail, x)
 	}
@@ -414,9 +429,31 @@ func (s *Server) work(out *Fleet, names map[int64]string) error {
 		if err != nil {
 			return err
 		}
-		out.Jobs = append(out.Jobs, Job{Job: j, Project: names[j.ProjectID], Sessions: ss})
+		x := Job{Job: j, Project: names[j.ProjectID], Sessions: ss}
+		if j.Status == store.JobQueued {
+			// The queue reports its own trouble in the log: here it must not take
+			// everything else from the user's sight.
+			x.Waits, _ = s.Engine.Waits(out.Fleet, out.Settings, j)
+		}
+		out.Jobs = append(out.Jobs, x)
 	}
 	return nil
+}
+
+// about returns an object as it was at a revision, and the change that made it so.
+func about(db *store.Store, o store.Object, rev int64) (*store.Object, *store.Entry, error) {
+	x, err := store.One[store.Entry](db, "WHERE object_id = ? AND rev = ?", o.ID, rev)
+	if errors.Is(err, store.ErrNotFound) {
+		return &o, nil, nil
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	x.Patch = nil
+	if o.Rev > rev {
+		o.Data, err = db.Was(o.ID, rev)
+	}
+	return &o, &x, err
 }
 
 // book gathers how the fleet works: the handbook, the toolbox, what was
