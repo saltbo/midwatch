@@ -90,12 +90,22 @@ type quotaShift struct {
 func shiftsDetailed(old, now store.Account, at time.Time) []quotaShift {
 	var out []quotaShift
 	name := title(now.Provider)
-	week, _ := now.Window("7d")
+	// A change of the whole account is told with how much of its week is used,
+	// or of its five hours where it has no week, or with neither.
+	measured := func(s quotaShift) quotaShift {
+		for _, n := range []string{"7d", "5h"} {
+			if w, ok := now.Window(n); ok {
+				s.window, s.used, s.resets = n, w.Used, w.Resets
+				break
+			}
+		}
+		return s
+	}
 	if old.Plan != "" && now.Plan != old.Plan {
-		out = append(out, quotaShift{change: "plan", plan: now.Plan, window: "7d", used: week.Used, resets: week.Resets, news: fmt.Sprintf("%s's plan changed from %s to %s.", name, old.Plan, now.Plan)})
+		out = append(out, measured(quotaShift{change: "plan", plan: now.Plan, news: fmt.Sprintf("%s's plan changed from %s to %s.", name, old.Plan, now.Plan)}))
 	}
 	if now.Cards > old.Cards {
-		out = append(out, quotaShift{change: "cards", cards: now.Cards, window: "7d", used: week.Used, resets: week.Resets, news: fmt.Sprintf("Your owner has %s. Each makes %s's limits start again at once, which pays off when a limit is nearly used up and its reset is far away: `mw card` uses one.", cards(now), name)})
+		out = append(out, measured(quotaShift{change: "cards", cards: now.Cards, news: fmt.Sprintf("Your owner has %s. Each makes %s's limits start again at once, which pays off when a limit is nearly used up and its reset is far away: `mw card` uses one.", cards(now), name)}))
 	}
 	for _, w := range now.Windows {
 		was, ok := old.Window(w.Name)
@@ -135,6 +145,30 @@ func cards(a store.Account) string {
 	return out
 }
 
+// given returns a reset time, or nothing when the vendor told none: a reading
+// then holds nothing, or the zero of the vendor's clock.
+func given(stamp string) string {
+	if t, err := time.Parse(time.RFC3339, stamp); err != nil || t.Year() < 2000 {
+		return ""
+	}
+	return stamp
+}
+
+// payload is what an app makes its subject from. What is not known is left
+// out, because an entry with a time that is none is refused as a whole.
+func (s quotaShift) payload() map[string]any {
+	p := map[string]any{"news": s.news, "change": s.change, "plan": s.plan, "cards": s.cards}
+	if s.window != "" {
+		p["window"], p["used"], p["from_used"] = s.window, s.used, s.fromUsed
+	}
+	for name, at := range map[string]string{"resets": s.resets, "from_resets": s.fromResets} {
+		if at = given(at); at != "" {
+			p[name] = at
+		}
+	}
+	return p
+}
+
 // quotaNews posts what changed to every fleet that works.
 func (e *Engine) quotaNews(provider string, s quotaShift) error {
 	return e.Store.Tx(func(tx *store.Store) error {
@@ -144,7 +178,7 @@ func (e *Engine) quotaNews(provider string, s quotaShift) error {
 		}
 		for _, f := range fleets {
 			if _, _, err := tx.Commit(store.Scope{Fleet: f.ID}, store.Actor{Name: "quota"}, store.Put{
-				Type: "core/quota", Key: provider, Patch: map[string]any{"provider": provider}, Event: "shifted", Payload: map[string]any{"news": s.news, "change": s.change, "window": s.window, "used": s.used, "from_used": s.fromUsed, "resets": s.resets, "from_resets": s.fromResets, "plan": s.plan, "cards": s.cards}, Mail: s.news,
+				Type: "core/quota", Key: provider, Patch: map[string]any{"provider": provider}, Event: "shifted", Payload: s.payload(), Mail: s.news,
 			}); err != nil {
 				return err
 			}
