@@ -56,11 +56,26 @@ midwatch mw status
 
 数据在 `~/.midwatch`，也可以用 `MIDWATCH_HOME` 指定。`midwatch service uninstall` 停止值守，数据保留。
 
-核心修改已有数据库前，会在它旁边写一份 SQLite 副本，例如
-`core.db.backup-v1`，其中的数字是迁移前的数据库版本。只保留最近三份。
-要退回旧版本，先停掉核心，把 `core.db` 改名保存，再把对应的副本改名为
-`core.db`，然后启动旧版本核心。保留旁边的 `blobs/` 目录不动。它保存数据库
-引用的正文，这些副本共用同一份正文文件。
+更新需要改动数据库时，核心会先在它旁边写一份副本，例如 `core.db.backup-v1`，其中的数字是改动前的数据库版本。每个版本只有一份，每次尝试改动前都重新写；保留最近三个版本的。
+
+### 退回之前的版本
+
+1. 先退出应用，否则它会把核心重新拉起来；再停掉核心：`midwatch service uninstall`。应用自带的 `midwatch` 在 `~/.midwatch/bin/` 里。等几秒，让它完全结束。
+2. 把更新后的数据库移进一个新文件夹，再把副本放到它原来的位置。有好几份副本时，选旧版本认得的那个数字。旧版本拒绝打开更新后的数据库时，会在日志里写出这个数字：`this one knows 1`。
+
+   ```sh
+   cd "${MIDWATCH_HOME:-$HOME/.midwatch}" &&
+   ls core.db.backup-v1 &&
+   mkdir updated &&
+   for f in core.db core.db-wal core.db-shm; do [ ! -e $f ] || mv $f updated/; done &&
+   mv -n core.db.backup-v1 core.db
+   ```
+
+3. 启动旧版本：打开旧的应用，或者用旧的 `midwatch` 运行 `midwatch service install`。
+
+核心不是正常结束时，旁边会有 `core.db-wal` 和 `core.db-shm`。它们属于更新后的数据库，前一个里还有它最新的改动。留在原处会弄坏换上的旧副本，丢掉它们则会让更新后的数据库不完整，所以三个文件要一起放在 `updated` 里，不要删。如果这个文件夹以前就有，上面的命令会在移动任何文件之前停下，换个名字即可。更新之后做的事只在这个文件夹里。
+
+`blobs/` 留在原处不动，数据库和所有副本引用的正文都在里面。
 
 ## 开发
 

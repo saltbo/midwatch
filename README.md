@@ -56,12 +56,26 @@ midwatch mw status
 
 Its data is in `~/.midwatch`, or where `MIDWATCH_HOME` says. `midwatch service uninstall` stops the watch and leaves the data.
 
-Before changing an existing database, the core writes a SQLite copy beside it,
-such as `core.db.backup-v1`, where the number is the database version before
-the migration. It keeps the three newest copies. To return to the old version,
-stop the core, move `core.db` aside, and rename the matching backup to
-`core.db`, then start the older core. Keep the `blobs/` directory in place. It
-contains the texts referenced by the database and is shared by these copies.
+Before an update changes the database, the core writes a copy of it beside it, such as `core.db.backup-v1`, where the number is the version of the database before the change. Each version has one copy, made anew each time the change is tried, and the three newest versions are kept.
+
+### Going back to the version before
+
+1. Quit the app, which would start the core again, and stop the core: `midwatch service uninstall`. The app keeps its `midwatch` in `~/.midwatch/bin/`. Give it a few seconds to end.
+2. Move the updated database into a new folder and put the copy in its place. If there are several copies, take the one with the number your older version knows. It names that number in its log when it refuses the updated database: `this one knows 1`.
+
+   ```sh
+   cd "${MIDWATCH_HOME:-$HOME/.midwatch}" &&
+   ls core.db.backup-v1 &&
+   mkdir updated &&
+   for f in core.db core.db-wal core.db-shm; do [ ! -e $f ] || mv $f updated/; done &&
+   mv -n core.db.backup-v1 core.db
+   ```
+
+3. Start the older version: open the older app, or run `midwatch service install` with the older `midwatch`.
+
+`core.db-wal` and `core.db-shm` are there when the core did not end normally. They belong to the updated database, and the first holds its latest changes. Beside the old copy they would damage it, and without them the updated database is not complete, so keep the three together in `updated` and do not delete them. If that folder exists from an earlier time, the commands stop before they move anything: choose another name. What was done after the update is only in that folder.
+
+Leave `blobs/` where it is. It holds the texts that the database and all its copies refer to.
 
 ## Development
 
