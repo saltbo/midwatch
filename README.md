@@ -60,20 +60,21 @@ Before an update changes the database, the core writes a copy of it beside it, s
 
 ### Going back to the version before
 
-1. Quit the app, which would start the core again, and stop the core: `midwatch service uninstall`. The app keeps its `midwatch` in `~/.midwatch/bin/`. Give it a few seconds to end.
-2. Move the updated database into a new folder and put the copy in its place. If there are several copies, take the one with the number your older version knows. It names that number in its log when it refuses the updated database: `this one knows 1`.
+1. Quit the app, which would start the core again, and stop the core: `~/.midwatch/bin/midwatch service uninstall`, or `midwatch service uninstall` if you use Midwatch without the app. Give it a few seconds to end.
+2. Move the updated database into a new folder and put the copy in its place. `v` is the number of the copy. If there are several, take the one your older version knows: it names it in `midwatch.log` when it refuses the updated database, as in `this one knows 1`.
 
    ```sh
+   v=1
    cd "${MIDWATCH_HOME:-$HOME/.midwatch}" &&
-   ls core.db.backup-v1 &&
+   ls core.db.backup-v$v &&
    mkdir updated &&
    for f in core.db core.db-wal core.db-shm; do [ ! -e $f ] || mv $f updated/; done &&
-   mv -n core.db.backup-v1 core.db
+   mv -n core.db.backup-v$v core.db
    ```
 
 3. Start the older version: open the older app, or run `midwatch service install` with the older `midwatch`.
 
-`core.db-wal` and `core.db-shm` are there when the core did not end normally. They belong to the updated database, and the first holds its latest changes. Beside the old copy they would damage it, and without them the updated database is not complete, so keep the three together in `updated` and do not delete them. If that folder exists from an earlier time, the commands stop before they move anything: choose another name. What was done after the update is only in that folder.
+`core.db-wal` and `core.db-shm` are there when the core did not end normally. They belong to the updated database, and the first holds its latest changes. Beside the old copy they would damage it, and without them the updated database is not complete, so keep the three together in `updated` and do not delete them. If that folder exists from an earlier time, the commands stop before they move anything: choose another name in them. What was done after the update is only in that folder.
 
 Leave `blobs/` where it is. It holds the texts that the database and all its copies refer to.
 

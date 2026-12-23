@@ -60,20 +60,21 @@ midwatch mw status
 
 ### 退回之前的版本
 
-1. 先退出应用，否则它会把核心重新拉起来；再停掉核心：`midwatch service uninstall`。应用自带的 `midwatch` 在 `~/.midwatch/bin/` 里。等几秒，让它完全结束。
-2. 把更新后的数据库移进一个新文件夹，再把副本放到它原来的位置。有好几份副本时，选旧版本认得的那个数字。旧版本拒绝打开更新后的数据库时，会在日志里写出这个数字：`this one knows 1`。
+1. 先退出应用，否则它会把核心重新拉起来；再停掉核心：`~/.midwatch/bin/midwatch service uninstall`，不用应用的话是 `midwatch service uninstall`。等几秒，让它完全结束。
+2. 把更新后的数据库移进一个新文件夹，再把副本放到它原来的位置。`v` 是副本的数字。有好几份时，选旧版本认得的那个：它拒绝打开更新后的数据库时，会在 `midwatch.log` 里写出来，例如 `this one knows 1`。
 
    ```sh
+   v=1
    cd "${MIDWATCH_HOME:-$HOME/.midwatch}" &&
-   ls core.db.backup-v1 &&
+   ls core.db.backup-v$v &&
    mkdir updated &&
    for f in core.db core.db-wal core.db-shm; do [ ! -e $f ] || mv $f updated/; done &&
-   mv -n core.db.backup-v1 core.db
+   mv -n core.db.backup-v$v core.db
    ```
 
 3. 启动旧版本：打开旧的应用，或者用旧的 `midwatch` 运行 `midwatch service install`。
 
-核心不是正常结束时，旁边会有 `core.db-wal` 和 `core.db-shm`。它们属于更新后的数据库，前一个里还有它最新的改动。留在原处会弄坏换上的旧副本，丢掉它们则会让更新后的数据库不完整，所以三个文件要一起放在 `updated` 里，不要删。如果这个文件夹以前就有，上面的命令会在移动任何文件之前停下，换个名字即可。更新之后做的事只在这个文件夹里。
+核心不是正常结束时，旁边会有 `core.db-wal` 和 `core.db-shm`。它们属于更新后的数据库，前一个里还有它最新的改动。留在原处会弄坏换上的旧副本，丢掉它们则会让更新后的数据库不完整，所以三个文件要一起放在 `updated` 里，不要删。如果这个文件夹以前就有，上面的命令会在移动任何文件之前停下，把命令里的名字换一个即可。更新之后做的事只在这个文件夹里。
 
 `blobs/` 留在原处不动，数据库和所有副本引用的正文都在里面。
 

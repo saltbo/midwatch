@@ -151,6 +151,23 @@ func TestFailingUpdateKeepsOneBackup(t *testing.T) {
 	}
 }
 
+// spoilEnd overwrites the last pages of a database, where its newest rows are.
+func spoilEnd(t *testing.T, path string, pageSize int64) {
+	t.Helper()
+	f, err := os.OpenFile(path, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	end, err := f.Seek(0, io.SeekEnd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteAt(bytes.Repeat([]byte{0xff}, int(20*pageSize)), end-20*pageSize); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestUnusableNewCopyLeavesTheEarlierOne(t *testing.T) {
 	for name, spoil := range map[string]func(t *testing.T, s *Store, dir string){
 		// The copy breaks off at a page that cannot be read.
@@ -165,25 +182,15 @@ func TestUnusableNewCopyLeavesTheEarlierOne(t *testing.T) {
 			if err := s.db.QueryRow("PRAGMA page_size").Scan(&pageSize); err != nil {
 				t.Fatal(err)
 			}
-			f, err := os.OpenFile(filepath.Join(dir, "core.db"), os.O_WRONLY, 0)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer f.Close()
-			end, err := f.Seek(0, io.SeekEnd)
-			if err != nil {
-				t.Fatal(err)
-			}
-			for at := end - 20*pageSize; at < end; at += pageSize {
-				if _, err := f.WriteAt(bytes.Repeat([]byte{0xff}, int(pageSize)), at); err != nil {
-					t.Fatal(err)
-				}
-			}
+			spoilEnd(t, filepath.Join(dir, "core.db"), pageSize)
 			if _, err := s.db.Exec("PRAGMA shrink_memory"); err != nil {
 				t.Fatal(err)
 			}
 		},
 		"cannot be written": func(t *testing.T, s *Store, dir string) {
+			if os.Geteuid() == 0 {
+				t.Skip("root may write anywhere")
+			}
 			if err := os.Chmod(dir, 0o555); err != nil {
 				t.Fatal(err)
 			}
@@ -229,6 +236,22 @@ func TestUnusableNewCopyLeavesTheEarlierOne(t *testing.T) {
 	}
 }
 
+func TestCheckBackupFindsDamage(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "core.db")
+	s := mustOpen(t, path)
+	for i := range 400 {
+		mustSet(t, s, fmt.Sprint("k", i), strings.Repeat("x", 1000))
+	}
+	s.Close()
+	if err := checkBackup(path, 1); err != nil {
+		t.Fatal(err)
+	}
+	spoilEnd(t, path, 4096)
+	if err := checkBackup(path, 1); err == nil {
+		t.Fatal("a damaged copy passed for a good one")
+	}
+}
+
 const updatedCore = "MIDWATCH_TEST_UPDATED_CORE"
 
 // TestUpdatedCore is no test: it is the updated core that the next one kills.
@@ -256,7 +279,7 @@ func readmeCommands(t *testing.T) string {
 			t.Fatal(err)
 		}
 		for _, block := range strings.Split(string(b), "```sh\n")[1:] {
-			if block, _, _ = strings.Cut(block, "```"); strings.Contains(block, ".backup-v1") {
+			if block, _, _ = strings.Cut(block, "```"); strings.Contains(block, ".backup-v") {
 				found = append(found, block)
 			}
 		}
