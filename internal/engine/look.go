@@ -689,10 +689,10 @@ func (e *Engine) quotaText(f store.Fleet) (string, error) {
 		if a.Cards > 0 {
 			fmt.Fprintf(&b, "; %s", cards(a))
 		}
-		if ok, no, err := e.room(f, a.Provider); err != nil {
+		if no, err := e.room(f, a.Provider); err != nil {
 			return "", err
-		} else if !ok {
-			fmt.Fprintf(&b, ". Nothing new starts on it: %s", no)
+		} else if no != nil {
+			fmt.Fprintf(&b, ". Nothing new starts on it: %s", no.text(f))
 		}
 		b.WriteString("\n")
 	}

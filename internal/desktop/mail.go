@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"fmt"
+	"reflect"
 	"strings"
 
 	s "github.com/egoist/mygo/style"
@@ -67,8 +68,9 @@ func (a *App) mail() {
 				ui.Column().Style(s.Gap(2), s.Width(s.Fill)).Children(func() {
 					ui.Text(g.name).Style(heading, s.Padding(0, 0, 4, 0))
 					ui.For(mails, func(id int64) int64 { return id }, func(id int64) {
-						m := ui.NewMemoFunc(func() api.Mail { return all.Get()[id] }, func(x, y api.Mail) bool { return x.Updated == y.Updated && x.ToRev == y.ToRev && x.Why == y.Why })
-						a.mailRow(m)
+						m := ui.NewMemoFunc(func() api.Mail { return all.Get()[id] }, func(x, y api.Mail) bool { return reflect.DeepEqual(x, y) })
+						subject := look(a, func(st *api.State) string { return a.subject(st, m.Get()) })
+						a.mailRow(m, subject)
 					})
 				})
 			})
@@ -76,7 +78,7 @@ func (a *App) mail() {
 	})
 }
 
-func (a *App) mailRow(m *ui.Memo[api.Mail]) {
+func (a *App) mailRow(m *ui.Memo[api.Mail], subject *ui.Memo[string]) {
 	c := ui.Current()
 	open := func() {
 		switch m := m.Peek(); {
@@ -86,7 +88,7 @@ func (a *App) mailRow(m *ui.Memo[api.Mail]) {
 			c.OpenURL(m.URL)
 		}
 	}
-	ui.Row().Style(rowStyle, s.Cursor(s.CursorPointer), s.Width(s.Fill)).Label(func() string { return m.Get().Subject }).OnClick(open).Children(func() {
+	ui.Row().Style(rowStyle, s.Cursor(s.CursorPointer), s.Width(s.Fill)).Label(subject.Get).OnClick(open).Children(func() {
 		ui.Box().Style(s.Width(8), s.Height(8), s.Radius(4), s.Background(func() s.Color {
 			switch m := m.Get(); {
 			case m.State == store.MailDone:
@@ -97,7 +99,7 @@ func (a *App) mailRow(m *ui.Memo[api.Mail]) {
 			return s.Palette.TextMuted
 		}))
 		ui.Column().Style(grow, s.Gap(2)).Children(func() {
-			ui.Text(func() string { return m.Get().Subject }).Style(s.MaxLines(1))
+			ui.Text(subject).Style(s.MaxLines(1))
 			ui.Text(func() string {
 				m := m.Get()
 				parts := []string{a.when(m.Updated)}
@@ -109,11 +111,11 @@ func (a *App) mailRow(m *ui.Memo[api.Mail]) {
 				}
 				switch {
 				case m.Outcome != "":
-					parts = append(parts, plain(m.Outcome, 160))
+					parts = append(parts, plain(a.own(m.Outcome), 160))
 				case m.Until != "":
 					parts = append(parts, a.t("until ", "推迟到 ")+a.when(m.Until))
 				case m.Why != "":
-					parts = append(parts, plain(m.Why, 160))
+					parts = append(parts, plain(a.own(m.Why), 160))
 				}
 				return strings.Join(parts, " · ")
 			}).Style(muted, s.MaxLines(2))

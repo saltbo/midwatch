@@ -171,3 +171,69 @@ func TestOneCoreOnly(t *testing.T) {
 func runtimes() map[string]runtime.Runtime {
 	return map[string]runtime.Runtime{"t3": &runtime.T3{}}
 }
+
+// A mail tells what it is about as it stood when it came, whatever happened
+// since, and so does one from before an update.
+func TestMailSaysWhatItIsAbout(t *testing.T) {
+	d, db := start(t)
+	c := client(t, d, "")
+	var f store.Fleet
+	if err := c.Call(t.Context(), "fleet.new", map[string]any{"name": "Trial"}, &f); err != nil {
+		t.Fatal(err)
+	}
+	p := store.Project{FleetID: f.ID, Name: "P", Created: store.Now()}
+	if err := store.Insert(db, &p); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Declare("forge/bug", store.Type{Fields: store.Fields{"title": {Type: "string"}}, Events: map[string]store.Fields{"said": {"author": {Type: "string"}}}}); err != nil {
+		t.Fatal(err)
+	}
+	put := func(x store.Put) {
+		t.Helper()
+		x.Type, x.Key = "forge/bug", "1"
+		if _, _, err := db.Commit(store.Scope{Fleet: f.ID, Project: p.ID}, store.Actor{Name: "forge"}, x); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put(store.Put{Patch: map[string]any{"title": "old"}})
+	put(store.Put{Event: "said", Payload: map[string]any{"author": "ann"}, Mail: "ann said"})
+	put(store.Put{Patch: map[string]any{"title": "new"}})
+
+	job := func(title, status string, rev int64, after ...int64) int64 {
+		t.Helper()
+		j := store.Job{ProjectID: p.ID, Title: title, Status: status, Rev: rev, After: after, Refs: []int64{}, Model: "codex/x", Created: store.Now(), Updated: store.Now()}
+		if err := store.Insert(db, &j); err != nil {
+			t.Fatal(err)
+		}
+		return j.ID
+	}
+	first := job("mended at last", store.JobDone, 2)
+	second := job("given up", store.JobCancelled, 1)
+	job("later", store.JobQueued, 0, second)
+	for _, m := range []store.Mail{{JobID: &first, FromRev: 1, ToRev: 1}, {JobID: &first, FromRev: 2, ToRev: 2}, {JobID: &second, FromRev: 1, ToRev: 1}} {
+		m.FleetID, m.ProjectID, m.State, m.Subject, m.Created, m.Updated = f.ID, p.ID, store.MailDone, "as it came", store.Now(), store.Now()
+		if err := store.Insert(db, &m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var st State
+	if err := c.Call(t.Context(), "state", nil, &st); err != nil {
+		t.Fatal(err)
+	}
+	reports := map[string]int{}
+	for _, m := range st.Fleets[0].Mail {
+		if m.Report != nil {
+			reports[m.Report.Title+" "+m.Report.Status]++
+		} else if m.Object.Text("title") != "old" || m.Entry.Event != "said" || m.Entry.Payload["author"] != "ann" {
+			t.Errorf("the mail is about %+v, %+v", m.Object, m.Entry)
+		}
+	}
+	if len(st.Fleets[0].Mail) != 4 || reports["mended at last stuck"] != 1 || reports["mended at last done"] != 1 || reports["given up stuck"] != 1 {
+		t.Errorf("reports = %v", reports)
+	}
+	for _, j := range st.Fleets[0].Jobs {
+		if j.Title == "later" && (len(j.Waits) != 1 || j.Waits[0].Job != second || j.Waits[0].Status != store.JobCancelled) {
+			t.Errorf("it waits for %+v", j.Waits)
+		}
+	}
+}

@@ -37,6 +37,7 @@ type State struct {
 type Check struct {
 	Name  string `json:"name"`
 	Error string `json:"error"` // empty when it is fine
+	Lack  string `json:"lack"`  // one of runtime.Lack, where that is what is wrong
 }
 
 // Fleet is a fleet with what is in it.
@@ -70,6 +71,17 @@ type Mail struct {
 	store.Mail
 	Project string `json:"project"`
 	URL     string `json:"url"`
+	// What it says, for an app to put in the language of its user: the object as
+	// it was when the mail came and the change that brought it, or the report.
+	Object *store.Object `json:"object"`
+	Entry  *store.Entry  `json:"entry"`
+	Report *Report       `json:"report"`
+}
+
+// Report is what a crew said of a job.
+type Report struct {
+	Title  string `json:"title"`
+	Status string `json:"status"` // done or stuck
 }
 
 // Job is a job and its sessions.
@@ -77,6 +89,7 @@ type Job struct {
 	store.Job
 	Project  string          `json:"project"`
 	Sessions []store.Session `json:"sessions"`
+	Waits    []engine.Wait   `json:"waits"` // what keeps it in the queue
 }
 
 // Page is a page of the handbook.

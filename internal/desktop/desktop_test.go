@@ -60,7 +60,7 @@ func scene() *api.State {
 	page := func(id int64, title, who, text string) api.Page {
 		return api.Page{Object: store.Object{ID: id, FleetID: 1, Type: "core/handbook", Key: title, Rev: 1, Data: map[string]any{"title": title, "for": who}}, Text: text}
 	}
-	return &api.State{
+	st := &api.State{
 		Rev: 3, Version: "dev", Runtime: "t3", Runtimes: []string{"t3", "claude"},
 		Checks: []api.Check{{Name: "github"}, {Name: "t3"}},
 		Accounts: []store.Account{
@@ -77,10 +77,10 @@ func scene() *api.State {
 				{ID: 4, Role: store.RoleCaptain, Text: "明白，已经记成你的决定：不改登录相关的代码。上传的修复已经上线，我用 6 GB 的文件试过，断网重连后能传完。", Sent: true, Created: ago(time.Minute)},
 			},
 			Mail: []api.Mail{
-				{Mail: store.Mail{ID: 21, ObjectID: number(5), Subject: "New issue #931 升级后所有分享链接都打不开", ToRev: 1, State: store.MailOpen, Urgent: true, Why: "用户访问不了自己的文件", Updated: ago(time.Minute)}, Project: "ZPan", URL: "https://github.com/saltbo/zpan/issues/931"},
-				{Mail: store.Mail{ID: 20, ObjectID: number(6), Subject: "New issue #930 希望支持深色主题", ToRev: 3, State: store.MailOpen, Why: "新愿望，不急", Updated: ago(50 * time.Minute)}, Project: "ZPan"},
-				{Mail: store.Mail{ID: 18, JobID: number(13), Subject: "Job #13 is stuck: Docker 镜像启动时丢配置", ToRev: 1, State: store.MailOpen, Until: ago(-3 * time.Hour), Updated: ago(3 * time.Hour)}, Project: "ZPan"},
-				{Mail: store.Mail{ID: 12, ObjectID: number(7), Subject: "a user commented on #902 上传到 99% 卡住", ToRev: 2, State: store.MailDone, Outcome: "排成任务 #12", Updated: ago(4 * time.Hour)}, Project: "ZPan"},
+				{Mail: store.Mail{ID: 21, ObjectID: number(5), Subject: "New issue #931 升级后所有分享链接都打不开", ToRev: 1, State: store.MailOpen, Urgent: true, Why: "用户访问不了自己的文件", Updated: ago(time.Minute)}, Project: "ZPan", Object: issue(931, "升级后所有分享链接都打不开"), Entry: event("opened", nil), URL: "https://github.com/saltbo/zpan/issues/931"},
+				{Mail: store.Mail{ID: 20, ObjectID: number(6), Subject: "New issue #930 希望支持深色主题", ToRev: 3, State: store.MailOpen, Why: "新愿望，不急", Updated: ago(50 * time.Minute)}, Project: "ZPan", Object: issue(930, "希望支持深色主题"), Entry: event("opened", nil)},
+				{Mail: store.Mail{ID: 18, JobID: number(13), Subject: "Job 13 is stuck: Docker 镜像启动时丢配置", ToRev: 1, State: store.MailOpen, Until: ago(-3 * time.Hour), Updated: ago(3 * time.Hour)}, Project: "ZPan", Report: &api.Report{Title: "Docker 镜像启动时丢配置", Status: store.JobStuck}},
+				{Mail: store.Mail{ID: 12, ObjectID: number(7), Subject: "a user commented on #902 上传到 99% 卡住", ToRev: 2, State: store.MailDone, Outcome: "排成任务 #12", Updated: ago(4 * time.Hour)}, Project: "ZPan", Object: issue(902, "上传到 99% 卡住"), Entry: event("commented", map[string]any{"author": "ann"})},
 			},
 			Jobs: []api.Job{
 				job(13, "Docker 镜像启动时丢配置", store.JobStuck, "两种修法都会改变默认行为，要选哪一种？"),
@@ -109,6 +109,16 @@ func scene() *api.State {
 			}},
 		}},
 	}
+	st.Fleets[0].Jobs[4].Waits = []engine.Wait{{For: engine.WaitJob, Job: 12, Status: store.JobRunning}, {For: engine.WaitJob, Job: 15, Status: store.JobQueued}}
+	return st
+}
+
+func issue(n int, title string) *store.Object {
+	return &store.Object{Type: "github/issue", Key: fmt.Sprintf("saltbo/zpan#%d", n), Data: map[string]any{"number": float64(n), "title": title, "state": "open"}}
+}
+
+func event(name string, payload map[string]any) *store.Entry {
+	return &store.Entry{Event: name, Payload: payload}
 }
 
 func open(t *testing.T, st *api.State) (*App, *core, *ui.Tester) {
@@ -225,7 +235,7 @@ func TestMail(t *testing.T) {
 	a, _, tt := open(t, scene())
 	a.Open("mail")
 	tt.Advance(time.Second)
-	click(t, tt, "Job #13 is stuck: Docker 镜像启动时丢配置")
+	click(t, tt, "任务 #13 卡住了：Docker 镜像启动时丢配置")
 	if a.job.Peek() != 13 {
 		t.Error("the job did not open")
 	}
