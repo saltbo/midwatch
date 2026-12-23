@@ -159,9 +159,9 @@ func (e *Engine) officePrompt(f store.Fleet, s store.Session, why []string) (str
 	if first == nil {
 		b.WriteString(`
 Your fleet is new: it has no toolbox yet. Beside the mail, set it up now.
-1. Get to know each project: its instructions and docs, how it is tested, released and seen live, what its history says about how work is done there. Record the facts a crew member needs and cannot see in the repository with ` + "`./mw handbook set <page> --project <name> --for crew`" + `.
-2. Read the handbook as it is and make it fit this fleet: these projects, this owner, these models.
-3. Decide on everything that is open, and fill the queue.
+1. Read the project's instructions, look through what is open, and queue what is plainly worth doing. The seats are free and start on it at once; the crew finds out the how.
+2. Get to know each project better while they work: its docs, how it is tested, released and seen live, what its history says about how work is done there. Record the facts a crew member needs and cannot see in the repository with ` + "`./mw handbook set <page> --project <name> --for crew`" + `. Decide on what is still open.
+3. Read the handbook as it is and make it fit this fleet: these projects, this owner, these models.
 4. Write the first commands of the toolbox: only for what your crew will do in every job here, two to five of them, each doing a whole step. Its README.md says how. Publish them.
 `)
 	}
